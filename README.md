@@ -76,3 +76,7 @@ claude plugin test .
 ```
 
 The version lives in `.claude-plugin/plugin.json`. Raise it with every release, or installed copies won't update.
+
+## License
+
+[MIT](LICENSE)
