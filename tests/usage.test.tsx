@@ -1,20 +1,92 @@
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
+import type { On, PromptOrigin, SessionRateLimit } from 'claude-code'
+
+import type { Lifetime } from '../types'
 
 const PANE = {
+  plugin: 'usage-panel',
   component: 'Pane',
   requestId: 'usage',
   props: { title: 'Usage', isFocused: false, bodyColumns: 36, placement: 'dock', scroll: { offset: 0, bodyRows: 60 }, view: {} },
 } as const
 
-// The test host has no plugin store; keep one in memory so lifetime totals are exercised.
-function memoryStore(on: any) {
-  const kept = new Map<string, unknown>()
-  on('store.get', (_$: unknown, e: { key: string }) => ({ value: kept.get(e.key) }))
-  on('store.set', (_$: unknown, e: { key: string; value: unknown }) => {
-    kept.set(e.key, e.value)
-    return { value: e.value }
-  })
+const NOW = Date.parse('2026-01-15T12:00:00Z')
+const HOUR = 3_600_000
+
+// Values that carry a version, as $.state and $.store keep them.
+class Values {
+  kept = new Map<string, { value: any; version: number }>()
+  constructor(start: Record<string, unknown> = {}) {
+    for (const [key, value] of Object.entries(start)) this.set(key, value)
+  }
+  get(key: string) {
+    return this.kept.get(key) ?? { value: undefined, version: 0 }
+  }
+  set(key: string, value: unknown, ifVersion?: number) {
+    const { version } = this.get(key)
+    if (ifVersion !== undefined && ifVersion !== version) return { isSet: false as const, version }
+    this.kept.set(key, { value, version: version + 1 })
+    return { isSet: true as const, version: version + 1 }
+  }
 }
+
+type Engine = {
+  id: string
+  cost: number
+  startedAt: number
+  limits: SessionRateLimit[]
+  logged: string[]
+  /** The mod's $.store, which every session shares. */
+  store: Values
+  /** The mod's $.state, which Claude Code empties at a /clear and a resume. */
+  state: Values
+  clock: ReturnType<typeof mock.clock>
+}
+
+// What stands in for Claude Code beneath the mod. A test moves the session by changing
+// `id` and `cost`, as a /clear or a resume does, and then raising the event. A test's own
+// answer to one of these events is registered before this, so that it comes first.
+function engine(on: On, { stored, files = {} }: { stored?: Record<string, unknown>; files?: Record<string, string> } = {}): Engine {
+  const it: Engine = {
+    id: 'session-a',
+    cost: 0,
+    startedAt: NOW,
+    limits: [],
+    logged: [],
+    store: new Values(stored),
+    state: new Values(),
+    clock: mock.clock(on, { now: NOW }),
+  }
+  on('state.get', (_$, e) => ({ value: it.state.get(e.key) }) as any)
+  on('state.set', (_$, e) => ({ value: it.state.set(e.key, e.value, e.ifVersion) }))
+  on('store.get', (_$, e) => (e.isVersioned ? { value: it.store.get(e.key).value, version: it.store.get(e.key).version } : { value: it.store.get(e.key).value }) as any)
+  on('store.set', (_$, e) => ({ value: it.store.set(e.key, e.value, e.ifVersion) }))
+  on('session.id', () => ({ value: it.id }))
+  on('session.usage', () => ({
+    value: { startedAt: it.startedAt, context: { window: 200_000 }, rateLimits: it.limits, cost: { usd: it.cost } },
+  }))
+  on('fs.read', (_$, e) => {
+    const name = Object.keys(files).find(one => e.path.endsWith(one))
+    if (name === undefined) throw new Error('ENOENT')
+    return { value: files[name]! }
+  })
+  on('command.register', () => ({ value: { command: 'usage-panel' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.log', (_$, e) => {
+    it.logged.push(e.text)
+    return { value: undefined }
+  })
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  // The kit lets a test answer a load only with a skip; the mod goes by the session's id.
+  on('session.load', () => ({ skip: 'no conversation in a test' }))
+  on('session.end', (_$, e) => ({ sessionId: e.sessionId }))
+  on('session.measure', (_$, e) => ({ changed: e.changed }))
+  on('turn.complete', (_$, e) => ({ text: e.answer }))
+  on('prompt.submit', (_$, e) => ({ text: e.text }))
+  return it
+}
+
+const START = { cwd: '/', surface: 'terminal', isInteractive: true } as const
 
 const turn = (model: string, agentId?: string) => ({
   answer: 'hi',
@@ -26,13 +98,30 @@ const turn = (model: string, agentId?: string) => ({
   usage: { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, model },
 })
 
+const prompt = (kind: 'composer' | 'bridge' | 'task-notification' | 'peer') => ({ text: 'hi', wait: false, origin: { kind } as PromptOrigin })
+
+const run = (args: string) => ({
+  command: 'usage-panel',
+  args,
+  origin: { kind: 'composer' as const },
+  presentation: { isFullscreen: true, columns: 160 },
+})
+
+const limit = (kind: string, percentUsed: number, resetsAt = new Date(NOW + HOUR).toISOString()): SessionRateLimit => ({ kind, percentUsed, resetsAt })
+
+const measured = (it: Engine, usd: number, limits: SessionRateLimit[] = it.limits) => {
+  it.cost = usd
+  it.limits = limits
+  return { context: { tokens: 50_000, window: 200_000, percent: 25 }, rateLimits: limits, cost: { usd }, changed: ['cost' as const] }
+}
+
 test("a subagent's tokens count, but not as a reply", async ($, on) => {
-  on('turn.complete', (_$, e) => ({ text: e.answer }))
-  memoryStore(on)
+  engine(on)
+  await $.session.start(START)
   await $.turn.complete(turn('claude-opus-5-5'))
   await $.turn.complete(turn('claude-haiku-5-5', 'agent-1'))
 
-  const ui = await $.ui.mount({ plugin: 'usage-panel', surface: 'terminal', ...PANE })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: '3000' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '1 · 1 all time' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'opus-5-5' })).toBeDefined()
@@ -40,13 +129,12 @@ test("a subagent's tokens count, but not as a reply", async ($, on) => {
 })
 
 test('a finished turn adds its tokens to the session and lifetime totals on every surface', async ($, on) => {
-  on('turn.complete', (_$, e) => ({ text: e.answer }))
-  memoryStore(on)
-
+  engine(on)
+  await $.session.start(START)
   await $.turn.complete(turn('claude-opus-5-5'))
 
-  for (const surface of ['terminal', 'desktop'] as const) {
-    const ui = await $.ui.mount({ plugin: 'usage-panel', surface, ...PANE })
+  for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
     expect(await ui.find({ type: 'Text', text: 'All time' })).toBeDefined()
     // Text matches by substring: the session total, the all-time total and "1500 tokens" for the last reply.
     expect((await ui.findAll({ type: 'Text', text: '1500' })).length).toBe(3)
@@ -56,90 +144,252 @@ test('a finished turn adds its tokens to the session and lifetime totals on ever
 })
 
 test('the pane has the sections Claude shows, and says where the credit balance is', async ($, on) => {
-  on('turn.complete', (_$, e) => ({ text: e.answer }))
-  memoryStore(on)
-  await $.turn.complete(turn('claude-opus-5-5'))
+  engine(on)
+  await $.session.start(START)
 
-  const ui = await $.ui.mount({ plugin: 'usage-panel', surface: 'terminal', ...PANE })
-  for (const text of ['Context window', 'Usage credits', 'Cost', 'Tokens', 'Activity', 'This session', 'Per reply (avg)'])
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  for (const text of ['Context window', 'Plan usage', 'Usage credits', 'Cost', 'Tokens', 'Activity', 'This session', 'Per reply (avg)'])
     expect(await ui.find({ type: 'Text', text })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'then run /usage-panel credits 12.78' })).toBeDefined()
-    await ui.unmount()
+  await ui.unmount()
 })
 
+test("all-time cost is the sum of each session's own total, so repeats and reloads never double it", async ($, on) => {
+  const it = engine(on)
+  await $.session.start(START)
+  await $.session.measure(measured(it, 2.5, [limit('five_hour', 40)]))
+  await $.session.measure(measured(it, 2.5))
+  await $.session.start(START) // a reload of the mod
+  await $.session.measure(measured(it, 4))
 
-test('all-time cost is the sum of each session\'s own total, so repeats and reloads never double it', async ($, on) => {
-  memoryStore(on)
-  on('session.id', () => ({ value: 'session-a' }))
-  on('session.measure', (_$, e) => ({ changed: e.changed }))
-  const measure = (usd: number) =>
-    $.session.measure({
-      context: { tokens: 50_000, window: 200_000, percent: 25 },
-      rateLimits: [{ kind: 'five_hour', percentUsed: 40, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }],
-      cost: { usd },
-      changed: ['context', 'rateLimits', 'cost'],
-    })
-
-  await measure(2.5)
-  await measure(2.5)
-  await measure(4)
-
-  const ui = await $.ui.mount({ plugin: 'usage-panel', surface: 'desktop', ...PANE })
-  // This session and all time are both $4.00: the repeated reading was not added again.
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // This session, all time and the average per session.
   expect((await ui.findAll({ type: 'Text', text: '$4.00' })).length).toBe(3)
   expect(await ui.find({ type: 'Text', text: '40% used' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '25%' })).toBeDefined()
   await ui.unmount()
+  expect((await $.command.run(run(''))).text).toContain('Sessions: 1')
+})
+
+test('a /clear starts the session over and keeps the totals, the balance and the start time', async ($, on) => {
+  const it = engine(on)
+  await $.session.start(START)
+  await $.command.run(run('credits 12.78'))
+  await $.turn.complete(turn('claude-opus-5-5'))
+  await $.session.measure(measured(it, 2))
+
+  // Claude Code empties the mod's state here and raises no session.start.
+  await $.session.end({ reason: 'clear', sessionId: 'session-a', resume: { id: 'session-a' } })
+  it.state = new Values()
+  it.id = 'session-b'
+  it.cost = 0
+  it.startedAt = NOW + HOUR
+  await it.clock.advance(3 * HOUR)
+  await $.session.load({ messages: [] })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: '$12.78' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '2h 0m ago' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '0 · 1 all time' })).toBeDefined()
+  await ui.unmount()
+
+  const { text } = await $.command.run(run(''))
+  expect(text).toContain('$0.00 this session · $2.00 all time')
+  expect(text).toContain('Tokens: 0 this session · 1500 all time')
+  expect(text).toContain('Sessions: 2')
+})
+
+test('a resumed session goes on from its own counts, is not counted again and spends no credits', async ($, on) => {
+  const it = engine(on)
+  await $.session.start(START)
+  await $.command.run(run('credits 50'))
+  await $.turn.complete(turn('claude-opus-5-5'))
+  await $.session.measure(measured(it, 10))
+
+  it.state = new Values()
+  it.id = 'session-b'
+  it.cost = 0
+  await $.session.load({ messages: [] })
+  await $.session.measure(measured(it, 1, [limit('five_hour', 100)]))
+
+  // Back to the first, whose cost comes back with it while the limit is used up.
+  it.state = new Values()
+  it.id = 'session-a'
+  it.cost = 10
+  await $.session.load({ id: 'session-a' })
+  await $.turn.complete(turn('claude-opus-5-5'))
+  await $.session.measure(measured(it, 12))
+
+  const { text } = await $.command.run(run(''))
+  expect(text).toContain('$12.00 this session · $13.00 all time')
+  expect(text).toContain('Tokens: 3000 this session · 3000 all time')
+  expect(text).toContain('Replies: 2 · Sessions: 2')
+  // $1 in the second session and $2 after the resume, not the $9 between the two sessions.
+  expect((await $.command.run(run('credits'))).text).toContain('About $47.00 left')
+})
+
+test('an event that comes before the mod hears of the new session still counts for it', async ($, on) => {
+  const it = engine(on)
+  await $.session.start(START)
+  await $.turn.complete(turn('claude-opus-5-5'))
+  it.state = new Values()
+  it.id = 'session-b'
+  await $.turn.complete(turn('claude-opus-5-5'))
+
+  expect((await $.command.run(run(''))).text).toContain('Tokens: 1500 this session · 3000 all time')
+})
+
+test('what is spent after the last measurement is saved when the session ends', async ($, on) => {
+  const it = engine(on)
+  await $.session.start(START)
+  await $.session.measure(measured(it, 1))
+  it.cost = 1.5
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: 'session-a', resume: { id: 'session-a' } })
+
+  expect(it.store.get('lifetime').value.costUsd).toBe(1.5)
+})
+
+test('a count another session saves between this one\'s read and write is kept', async ($, on) => {
+  let meddle: (() => void) | undefined
+  on('store.get', { key: /./ }, async (_$, e, next) => {
+    const read = await next(e)
+    if (e.key === 'lifetime') {
+      meddle?.()
+      meddle = undefined
+    }
+    return read
+  })
+  const it = engine(on)
+  await $.session.start(START)
+
+  const other = (add: Partial<Lifetime>) => () => {
+    const { value } = it.store.get('lifetime')
+    it.store.set('lifetime', { ...value, ...add })
+  }
+  meddle = other({ input: 70_000 })
+  await $.turn.complete(turn('claude-opus-5-5'))
+  expect(it.store.get('lifetime').value.input).toBe(71_000)
+
+  meddle = other({ sessionCosts: { 'session-a': 0, other: 5 }, costUsd: 5 })
+  await $.session.measure(measured(it, 3))
+  expect(it.store.get('lifetime').value.costUsd).toBe(8)
+  expect(it.logged).toEqual([])
+})
+
+test("only the person's own prompts are their messages", async ($, on) => {
+  on('prompt.submit', { text: 'dropped' }, () => ({ drop: 'no' }))
+  engine(on)
+  await $.session.start(START)
+  for (const kind of ['composer', 'bridge', 'task-notification', 'peer'] as const) await $.prompt.submit(prompt(kind))
+  await $.prompt.submit({ ...prompt('composer'), isMeta: true })
+  await $.prompt.submit({ ...prompt('composer'), text: 'dropped' })
+
+  expect((await $.command.run(run(''))).text).toContain('Messages: 2')
 })
 
 test('the credit balance counts down only while a plan limit is used up', async ($, on) => {
-  memoryStore(on)
-  on('session.id', () => ({ value: 'session-b' }))
-  on('session.measure', (_$, e) => ({ changed: e.changed }))
-  const measure = (usd: number, sessionPercent: number) =>
-    $.session.measure({
-      context: { tokens: 50_000, window: 200_000, percent: 25 },
-      rateLimits: [{ kind: 'five_hour', percentUsed: sessionPercent }, { kind: 'seven_day', percentUsed: 28 }],
-      cost: { usd },
-      changed: ['rateLimits', 'cost'],
-    })
-
-  const set = await $.command.run({ command: 'usage-panel', args: 'credits $12.78' })
+  const it = engine(on)
+  await $.session.start(START)
+  const set = await $.command.run(run('credits $12.78'))
   expect(set.text).toBe('Usage-credit balance set to $12.78. The pane counts down from here as credits are spent.')
 
-  await measure(1, 60) // within the plan: no credits spent
-  await measure(3, 100) // limit used up: $2.00 from credits
-  await measure(3.5, 100) // $0.50 more
+  const at = (percent: number, resetsAt?: string) => [limit('five_hour', percent, resetsAt), limit('seven_day', 28)]
+  await $.session.measure(measured(it, 1, at(60))) // within the plan: no credits spent
+  await $.session.measure(measured(it, 3, at(100))) // limit used up: $2.00 from credits
+  await $.session.measure(measured(it, 3.5, at(100))) // $0.50 more
 
-  const ui = await $.ui.mount({ plugin: 'usage-panel', surface: 'desktop', ...PANE })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: '$10.28' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '$2.50' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'Paying from usage credits now' })).toBeDefined()
   await ui.unmount()
 
-  const status = await $.command.run({ command: 'usage-panel', args: 'credits' })
-  expect(status.text).toContain('About $10.28 left')
+  await $.session.measure(measured(it, 9, at(100, new Date(NOW - 1000).toISOString()))) // a reading from before the reset
+  expect((await $.command.run(run('credits'))).text).toContain('About $10.28 left')
+})
+
+test('with no balance set, a used-up limit is not called paying from credits', async ($, on) => {
+  const it = engine(on)
+  await $.session.start(START)
+  await $.session.measure(measured(it, 1, [limit('five_hour', 100)]))
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: 'Plan limit used up' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Paying from usage credits' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a balance is read as typed or refused, never misread', async ($, on) => {
+  const it = engine(on)
+  await $.session.start(START)
+  expect((await $.command.run(run('credits 1,234.50'))).text).toContain('set to $1,235.')
+  for (const bad of ['12,78', 'abc', '-5', '12.789', '1 2'])
+    expect((await $.command.run(run(`credits ${bad}`))).text).toContain(`"${bad}" is not a balance.`)
+  expect(it.store.get('credits').value.balanceUsd).toBe(1234.5)
+  expect((await $.command.run(run('credit 5'))).text).toContain('Usage: /usage-panel')
+})
+
+test('times and large numbers read right at their edges', async ($, on) => {
+  const it = engine(on, { files: { 'baseline.json': '{"input":999999,"output":"oops","cacheRead":999999999}' } })
+  await $.session.start(START)
+  await $.session.measure(measured(it, 999.999, [limit('five_hour', 23.5), limit('seven_day', 5, 'not a date')]))
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: '1.0M' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '1.00B' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '$1,000' })).toBeDefined()
+  expect((await ui.find({ type: 'Text', text: 'Resets' }))?.text).toMatch(/^Resets \d{1,2}[ap]m · in 1h 0m$/)
+  expect(await ui.find({ type: 'Text', text: /NaN|Invalid/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('totals saved by v0.2.4 carry on', async ($, on) => {
+  const saved: Lifetime = {
+    input: 5000, output: 0, cacheRead: 0, cacheWrite: 0,
+    messages: 7, replies: 7, sessions: 3, costUsd: 6, since: '2026-01-01T00:00:00.000Z',
+    sessionCosts: { one: 2, two: 4 }, costSince: '2026-01-01T00:00:00.000Z',
+  }
+  const it = engine(on, { stored: { lifetime: saved } })
+  await $.session.start(START)
+  await $.turn.complete(turn('claude-opus-5-5'))
+  await $.session.measure(measured(it, 1))
+
+  const { text } = await $.command.run(run(''))
+  expect(text).toContain('$1.00 this session · $7.00 all time')
+  expect(text).toContain('Tokens: 1500 this session · 6500 all time')
+  expect(text).toContain('Sessions: 4')
+})
+
+test('a store that cannot be written costs the totals, not the session figures or the prompt', async ($, on) => {
+  on('store.set', { key: /./ }, () => ({ deny: 'read-only' }))
+  const it = engine(on)
+  await $.session.start(START)
+  expect((await $.prompt.submit(prompt('composer'))).drop).toBeUndefined()
+  expect((await $.turn.complete(turn('claude-opus-5-5'))).text).toBe('hi')
+
+  expect((await $.command.run(run(''))).text).toContain('Tokens: 1500 this session')
+  expect((await $.command.run(run('credits 5'))).text).toContain('could not be saved')
+  expect(it.logged.length).toBeGreaterThan(0)
 })
 
 test('/usage-panel says why where no surface can draw the pane', async ($, on) => {
-  memoryStore(on)
-  on('turn.complete', (_$, e) => ({ text: e.answer }))
-  on('ui.open', () => ({ value: { isPlaced: false, reason: 'no surface places panes' } }))
+  on('ui.open', { id: 'usage' }, () => ({ value: { isPlaced: false, reason: 'no surface places panes' } }))
+  engine(on)
+  await $.session.start(START)
   await $.turn.complete(turn('claude-opus-5-5'))
 
-  const r = await $.command.run({ command: 'usage-panel', args: '' })
+  const r = await $.command.run(run(''))
   expect(r.text).toContain('Tokens: 1500 this session')
   expect(r.text).toContain('Model: opus-5-5')
   expect(r.text).toContain("The pane can't be shown here (no surface places panes).")
 })
 
-test('/usage-panel prints the figures even when the pane opens', async ($, on) => {
-  memoryStore(on)
-  on('turn.complete', (_$, e) => ({ text: e.answer }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
+test('/usage-panel prints the figures and its version even when the pane opens', async ($, on) => {
+  engine(on, { files: { 'plugin.json': '{"version":"9.9.9"}' } })
+  await $.session.start(START)
   await $.turn.complete(turn('claude-opus-5-5'))
 
-  const r = await $.command.run({ command: 'usage-panel', args: '' })
+  const r = await $.command.run(run(''))
   expect(r.text).toContain('Tokens: 1500 this session')
-  expect(r.text).toContain('Usage pane opened. (usage-panel 0.2.4)')
+  expect(r.text).toContain('Usage pane opened. (usage-panel 9.9.9)')
 })

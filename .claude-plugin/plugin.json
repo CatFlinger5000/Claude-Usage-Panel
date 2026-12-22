@@ -1,6 +1,11 @@
 {
   "name": "usage-panel",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "Right-hand pane with live token usage, context window, cost, plan limits and lifetime totals",
+  "author": { "name": "CatFlinger5000", "url": "https://github.com/CatFlinger5000" },
+  "homepage": "https://github.com/CatFlinger5000/Claude-Usage-Panel",
+  "repository": "https://github.com/CatFlinger5000/Claude-Usage-Panel",
+  "keywords": ["usage", "tokens", "cost", "limits", "context"],
+  "engines": { "claude-code": ">=2.1.333" },
   "types": "./types/index.d.ts"
 }

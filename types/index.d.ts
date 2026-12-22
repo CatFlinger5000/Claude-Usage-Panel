@@ -2,19 +2,23 @@ export type Tokens = { input: number; output: number; cacheRead: number; cacheWr
 
 export type Limit = { kind: string; percentUsed: number; resetsAt?: string }
 
-export type Live = Tokens & {
+/** What the mod counts itself for one session; kept in the store so a resume carries on from it. */
+export type SessionCounts = Tokens & {
   messages: number
   replies: number
-  turns: number
   lastTurnTokens: number
   model: string
+}
+
+export type Live = SessionCounts & {
+  /** The session these figures are for; empty until the first sync. */
+  sessionId: string
   contextTokens?: number
   contextWindow: number
   contextPercent?: number
   costUsd: number
   limits: Limit[]
   startedAt: number
-  isCounted: boolean
 }
 
 export type Lifetime = Tokens & {

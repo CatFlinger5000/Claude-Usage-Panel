@@ -1,6 +1,6 @@
 {
   "name": "claude-usage-panel",
   "description": "A Claude Code pane with live token usage, context window, cost and plan limits",
-  "owner": { "name": "catflinger5000-netizen" },
+  "owner": { "name": "CatFlinger5000" },
   "plugins": [{ "name": "usage-panel", "source": "./" }]
 }
