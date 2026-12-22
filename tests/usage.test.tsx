@@ -10,6 +10,8 @@ const PANE = {
   props: { title: 'Usage', isFocused: false, bodyColumns: 36, placement: 'dock', scroll: { offset: 0, bodyRows: 60 }, view: {} },
 } as const
 
+const BAND = { plugin: 'usage-panel', component: 'AbovePrompt', requestId: 'band', props: { bodyColumns: 160, hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, scroll: { offset: 0, bodyRows: 10 }, view: {} } } as const
+
 const NOW = Date.parse('2026-01-15T12:00:00Z')
 const HOUR = 3_600_000
 
@@ -36,6 +38,8 @@ type Engine = {
   startedAt: number
   limits: SessionRateLimit[]
   logged: string[]
+  /** How many times the mod opened its pane. */
+  opened: number
   /** The mod's $.store, which every session shares. */
   store: Values
   /** The mod's $.state, which Claude Code empties at a /clear and a resume. */
@@ -53,6 +57,7 @@ function engine(on: On, { stored, files = {} }: { stored?: Record<string, unknow
     startedAt: NOW,
     limits: [],
     logged: [],
+    opened: 0,
     store: new Values(stored),
     state: new Values(),
     clock: mock.clock(on, { now: NOW }),
@@ -67,11 +72,13 @@ function engine(on: On, { stored, files = {} }: { stored?: Record<string, unknow
   }))
   on('fs.read', (_$, e) => {
     const name = Object.keys(files).find(one => e.path.endsWith(one))
-    if (name === undefined) throw new Error('ENOENT')
-    return { value: files[name]! }
+    return name === undefined ? { deny: 'no such file' } : { value: files[name]! }
   })
   on('command.register', () => ({ value: { command: 'usage-panel' } }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.open', () => {
+    it.opened++
+    return { value: { isPlaced: true } }
+  })
   on('ui.log', (_$, e) => {
     it.logged.push(e.text)
     return { value: undefined }
@@ -79,6 +86,8 @@ function engine(on: On, { stored, files = {} }: { stored?: Record<string, unknow
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   // The kit lets a test answer a load only with a skip; the mod goes by the session's id.
   on('session.load', () => ({ skip: 'no conversation in a test' }))
+  on('classic.SessionStart', () => ({}))
+  on('ui.invalidate', () => ({ value: undefined }))
   on('session.end', (_$, e) => ({ sessionId: e.sessionId }))
   on('session.measure', (_$, e) => ({ changed: e.changed }))
   on('turn.complete', (_$, e) => ({ text: e.answer }))
@@ -148,7 +157,7 @@ test('the pane has the sections Claude shows, and says where the credit balance 
   await $.session.start(START)
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  for (const text of ['Context window', 'Plan usage', 'Usage credits', 'Cost', 'Tokens', 'Activity', 'This session', 'Per reply (avg)'])
+  for (const text of ['Context window', 'Plan usage', 'Usage credits', 'Cost (est.)', 'Tokens', 'Activity', 'This session', 'Per reply (avg)'])
     expect(await ui.find({ type: 'Text', text })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'then run /usage-panel credits 12.78' })).toBeDefined()
   await ui.unmount()
@@ -197,6 +206,65 @@ test('a /clear starts the session over and keeps the totals, the balance and the
   expect(text).toContain('$0.00 this session · $2.00 all time')
   expect(text).toContain('Tokens: 0 this session · 1500 all time')
   expect(text).toContain('Sessions: 2')
+})
+
+test('where only SessionStart tells of a /clear, the balance and totals still come back', async ($, on) => {
+  const it = engine(on)
+  await $.session.start(START)
+  await $.command.run(run('credits 12.78'))
+  await $.turn.complete(turn('claude-opus-5-5'))
+  it.state = new Values()
+  it.id = 'session-b'
+  await $.classic.SessionStart({ source: 'clear' })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: '$12.78' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '0 · 1 all time' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the pane opens by itself once, and only where it docks beside the conversation', async ($, on) => {
+  const it = engine(on)
+  on('ui.render', { component: 'AbovePrompt' }, ($, e) => {
+    const { Box } = $.ui.resolve(e)
+    return <Box />
+  })
+  await $.session.start(START)
+  expect(it.opened).toBe(0)
+
+  const draw = async (surface: 'terminal' | 'desktop', viewport?: { columns: number; rows: number; isFullscreen?: boolean }) => {
+    const ui = await $.ui.mount({ ...BAND, surface, viewport })
+    await ui.unmount()
+  }
+  await draw('terminal', { columns: 180, rows: 50, isFullscreen: false })
+  await draw('terminal')
+  expect(it.opened).toBe(0)
+  await draw('terminal', { columns: 180, rows: 50, isFullscreen: true })
+  await draw('terminal', { columns: 160, rows: 50, isFullscreen: true })
+  await draw('desktop')
+  expect(it.opened).toBe(1)
+})
+
+test('above the prompt and as a widget, the pane is a few rows', async ($, on) => {
+  const it = engine(on)
+  await $.session.start(START)
+  await $.command.run(run('credits 5'))
+  await $.session.measure(measured(it, 2, [limit('five_hour', 40), limit('seven_day', 91.5), limit('spend_limit', 130)]))
+
+  for (const [surface, placement] of [['terminal', 'inline'], ['desktop', 'widget']] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface, props: { ...PANE.props, placement } })
+    for (const text of ['Context', '25%', 'Session', '40% · 1h 0m', 'Week', '91.5%', 'Spend', '130%', '$2.00 · $2.00 all time', '$5.00'])
+      expect(await ui.find({ type: 'Text', text })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Cache read' })).toBeUndefined()
+    await ui.unmount()
+  }
+})
+
+test("the command's answers stay out of the conversation Claude reads", async ($, on) => {
+  engine(on)
+  await $.session.start(START)
+  for (const args of ['', 'credits', 'credits 5', 'credits x', 'help'])
+    expect((await $.command.run(run(args))).isTextDisplayOnly).toBe(true)
 })
 
 test('a resumed session goes on from its own counts, is not counted again and spends no credits', async ($, on) => {

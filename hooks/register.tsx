@@ -57,8 +57,15 @@ function usd(n: number): string {
   return n > 0 && n < 0.01 ? '<$0.01' : `$${n.toFixed(2)}`
 }
 
-function fillColor(percent: number): string {
-  return percent >= 90 ? 'error' : percent >= 75 ? 'warning' : 'rate_limit_fill'
+// A bar as each surface draws one: a full row in the terminal, in the colors of Claude's own
+// usage bar there; a thin line in an app, in the theme colors every surface has.
+function barStyle(percent: number, isTerminal: boolean) {
+  const calm = isTerminal ? 'rate_limit_fill' : 'suggestion'
+  return {
+    height: isTerminal ? 1 : 0.3,
+    track: isTerminal ? 'rate_limit_empty' : 'promptBorder',
+    fill: percent >= 90 ? 'error' : percent >= 75 ? 'warning' : calm,
+  }
 }
 
 function duration(ms: number): string {
@@ -86,6 +93,14 @@ function limitTitle(kind: string): string {
   if (kind === 'seven_day') return 'Current week (all models)'
   if (kind === 'spend_limit') return 'Monthly spend limit'
   return kind.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase())
+}
+
+// As it fits beside a bar in the short view.
+function shortTitle(kind: string): string {
+  if (kind === 'five_hour') return 'Session'
+  if (kind === 'seven_day') return 'Week'
+  if (kind === 'spend_limit') return 'Spend'
+  return limitTitle(kind).slice(0, 8)
 }
 
 const toLimits = (rateLimits: Limit[]): Limit[] =>
@@ -310,17 +325,42 @@ export const register: Register = on => {
         name: 'usage-panel',
         description: 'Open the usage stats pane, or set your usage-credit balance',
         argumentHint: '[credits <balance>]',
+        // Runs while Claude is working too, instead of waiting for the turn to end.
+        immediate: true,
       }),
     )
     await quietly($, () => openSession($))
     // "in 2h 5m" and "3h ago" move on while the session sits idle.
     await quietly($, async () => $.clock.every(60_000, () => $.ui.invalidate('ui.render')))
-    void quietly($, () => $.ui.open({ id: PANE, title: TITLE }))
 
     return result
   })
 
-  // A /clear, a resume or a branch inside this process.
+  // Opens the pane by itself only where it docks beside the conversation. Elsewhere (a
+  // terminal without the fullscreen layout, tmux by default) it would take rows from the
+  // prompt at every start, so there it waits for /usage-panel. The site above the prompt is
+  // always drawn, and is where the layout is told; nothing of ours is drawn in it. A remote
+  // surface may not say, and is left to place the pane as it can.
+  let isOffered = false
+  on('ui.render', { component: 'AbovePrompt' }, ($, e, next) => {
+    const isDocking = e.viewport?.isFullscreen
+    if (!isOffered && (e.surface === 'terminal' ? isDocking === true : isDocking !== false)) {
+      isOffered = true
+      void quietly($, () => $.ui.open({ id: PANE, title: TITLE }))
+    }
+
+    return next(e)
+  })
+
+  // A /clear, a resume or a branch inside this process. Both events are heard: the terminal
+  // raises session.load once the new session's id and cost are in, which SessionStart can
+  // come ahead of, and other hosts raise SessionStart alone. The second finds nothing to do.
+  on('classic.SessionStart', { source: ['clear', 'resume', 'fork'] }, async ($, e, next) => {
+    const result = await next(e)
+    await quietly($, () => sync($))
+
+    return result
+  })
   on('session.load', async ($, e, next) => {
     const result = await next(e)
     await quietly($, () => sync($))
@@ -338,23 +378,25 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // Every answer is for the person alone: reading the usage should not add to it.
   on('command.run', { command: 'usage-panel' }, async ($, e) => {
+    const answer = (text: string) => ({ text, isTextDisplayOnly: true as const })
     const args = e.args.trim()
     const balance = /^credits\s+(.+)$/i.exec(args)?.[1]
     try {
-      if (balance !== undefined) return { text: await setBalance($, balance) }
+      if (balance !== undefined) return answer(await setBalance($, balance))
       if (/^credits$/i.test(args)) {
         const c = await loadCredits($)
-        return {
-          text: c
+        return answer(
+          c
             ? `About ${usd(creditsLeft(c))} left (${usd(c.balanceUsd)} entered ${c.setAt.slice(0, 10)}, ${usd(c.spentUsd)} spent since).`
             : 'No balance set. Copy it from Settings → Usage → Current balance: /usage-panel credits 12.78',
-        }
+        )
       }
     } catch (error) {
-      return { text: `The credit balance could not be ${balance === undefined ? 'read' : 'saved'}: ${error instanceof Error ? error.message : String(error)}` }
+      return answer(`The credit balance could not be ${balance === undefined ? 'read' : 'saved'}: ${error instanceof Error ? error.message : String(error)}`)
     }
-    if (args !== '') return { text: USAGE }
+    if (args !== '') return answer(USAGE)
 
     await quietly($, () => sync($))
     let note = 'Usage pane opened.'
@@ -367,7 +409,7 @@ export const register: Register = on => {
 
     // The figures always come as text too: a cloud session's page can count the pane as
     // placed and still not show it, and a -p run draws no panes at all.
-    return { text: `${await summary($)}\n\n${note} (usage-panel ${await version($)})` }
+    return answer(`${await summary($)}\n\n${note} (usage-panel ${await version($)})`)
   })
 
   on('prompt.submit', async ($, e, next) => {
@@ -442,13 +484,19 @@ export const register: Register = on => {
         </Text>
       </Box>
     )
-    // Claude's usage bar: a solid fill on a rate_limit_empty track, the figure to its right.
-    const meter = (percent: number, label: string) => {
+    // A usage bar with the figure to its right, and in the short view its name to its left.
+    const meter = (percent: number, label: string, name?: string) => {
       const filled = Math.round(Math.max(0, Math.min(100, percent)))
+      const { height, track, fill } = barStyle(percent, e.surface === 'terminal')
       return (
-        <Box flexDirection="row" alignItems="center" gap={1}>
-          <Box flexGrow={1} height={1} backgroundColor="rate_limit_empty">
-            {filled > 0 && <Box width={`${filled}%`} height={1} backgroundColor={fillColor(percent)} />}
+        <Box flexDirection="row" alignItems="center" gap={1} key={name}>
+          {name !== undefined && (
+            <Box width={8}>
+              <Text dimColor>{name}</Text>
+            </Box>
+          )}
+          <Box flexGrow={1} height={height} backgroundColor={track}>
+            {filled > 0 && <Box width={`${filled}%`} height={height} backgroundColor={fill} />}
           </Box>
           <Text tabular>{label}</Text>
         </Box>
@@ -483,6 +531,25 @@ export const register: Register = on => {
     const plan = s.limits.filter(l => l.kind !== 'spend_limit')
     const spend = s.limits.find(l => l.kind === 'spend_limit')
     const perReply = s.replies > 0 ? s.costUsd / s.replies : 0
+
+    // Above the prompt, and as the desktop app's small widget, there is room for a few
+    // rows: what is worth a glance, with the rest in /usage-panel's text.
+    if (e.props.placement === 'inline' || e.props.placement === 'widget') {
+      const until = (l: Limit) => {
+        const ms = l.resetsAt ? new Date(l.resetsAt).getTime() - now : NaN
+        return ms > 0 ? ` · ${duration(ms)}` : ''
+      }
+      return (
+        <Box flexDirection="column" paddingX={1}>
+          {meter(pct, s.contextPercent === undefined ? 'no reply yet' : `${pct}%`, 'Context')}
+          {s.limits.map(l => meter(l.percentUsed, `${l.percentUsed}%${until(l)}`, shortTitle(l.kind)))}
+          {isUsedUp(s.limits, now) && <Text color="warning">{wallet ? '● Paying from usage credits now' : '● Plan limit used up'}</Text>}
+          {row('Cost (est.)', `${usd(s.costUsd)} · ${usd(life.costUsd)} all time`)}
+          {wallet && row('Credits (est.)', usd(creditsLeft(wallet)))}
+        </Box>
+      )
+    }
+
     const costedSessions = Object.keys(life.sessionCosts ?? {}).length
     const perSession = costedSessions > 0 ? life.costUsd / costedSessions : 0
 
@@ -522,12 +589,12 @@ export const register: Register = on => {
           </Box>
         )}
 
-        {heading('Cost')}
+        {heading('Cost (est.)')}
         {row('This session', usd(s.costUsd), 'claude')}
         {row('Per reply (avg)', usd(perReply))}
         {row('All time', usd(life.costUsd))}
         {row('Per session (avg)', usd(perSession))}
-        {note(`At API rates${life.costSince ? `; all time counts sessions since ${life.costSince.slice(0, 10)}` : ''}. On a Pro or Max plan you pay the plan price, plus any usage credits.`)}
+        {note(`Claude Code's estimate at API rates${life.costSince ? `; all time counts sessions since ${life.costSince.slice(0, 10)}` : ''}. On a Pro or Max plan you pay the plan price, plus any usage credits.`)}
 
         {heading('Tokens')}
         <Box flexDirection="row" justifyContent="flex-end">

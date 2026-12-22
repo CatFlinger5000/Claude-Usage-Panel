@@ -23,7 +23,9 @@ At the prompt of a Claude Code terminal session, including a cloud session:
 /plugin install usage-panel --marketplace CatFlinger5000/Claude-Usage-Panel
 ```
 
-Answer `y` to add the marketplace, then press Enter to pick the user scope. The pane opens straight away, and in every session after that. In a terminal narrower than 144 columns it waits until you run `/usage-panel`.
+Answer `y` to add the marketplace, then press Enter to pick the user scope. The pane opens straight away, and in every session after that.
+
+It opens by itself only where it fits beside the conversation: in Claude Code's fullscreen layout, in a terminal at least 144 columns wide. Anywhere else, run `/usage-panel`. Where there is no room beside the conversation, it shows a short version above the prompt.
 
 From a shell:
 
@@ -33,21 +35,23 @@ claude plugin install usage-panel --marketplace CatFlinger5000/Claude-Usage-Pane
 
 In the desktop app, where `/plugin` doesn't run: click + next to the prompt box, then Plugins → Add marketplace with `CatFlinger5000/Claude-Usage-Panel`, then Add plugin.
 
-To update, run `claude plugin marketplace update claude-usage-panel`, then `claude plugin update usage-panel@claude-usage-panel`, and start a new session. To remove it, run `claude plugin uninstall usage-panel@claude-usage-panel`.
+To update, run `claude plugin marketplace update claude-usage-panel`, then `claude plugin update usage-panel@claude-usage-panel`, and start a new session. Claude Code doesn't update it by itself unless you turn on auto-update for this marketplace in `/plugin`. To remove it, run `claude plugin uninstall usage-panel@claude-usage-panel`.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `/usage-panel` | Opens the pane if you closed it, and prints the main figures as text |
+| `/usage-panel` | Opens the pane, and prints the main figures as text |
 | `/usage-panel credits 12.78` | Sets your usage-credit balance (copy it from Settings → Usage → Current balance) |
 | `/usage-panel credits` | Shows the estimated balance left |
+
+The commands work while Claude is busy, and their answers aren't sent to Claude, so checking your usage doesn't add to it.
 
 Claude Code doesn't give mods the credit balance, so you enter it once and the pane counts down from there. Auto-reload top-ups aren't seen, so re-enter the balance after one.
 
 ## Your data
 
-Totals, each session's cost and the balance you typed in stay in Claude Code's own plugin storage, on the machine it runs on. A cloud session runs on a machine of its own, so its totals are separate from your computer's. The mod makes no network requests and never saves your prompts or Claude's replies.
+Totals, each session's cost and the balance you typed in stay in Claude Code's own plugin storage, on the machine it runs on. A cloud session runs on a machine of its own, so its totals are separate from your computer's. The mod makes no network requests, runs no other programs, and never saves your prompts or Claude's replies.
 
 ## Starting totals
 
@@ -64,7 +68,7 @@ tests/usage.test.tsx  tests
 Run it from a clone with `claude --plugin-dir .`, and check a change with:
 
 ```bash
-claude plugin validate .
+claude plugin validate . --profile directory
 ```
 
 ```bash
