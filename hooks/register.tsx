@@ -19,7 +19,7 @@ const LOOKS_KEY = 'looks'
 // How many sessions' own counts are kept, for when one is resumed.
 const KEPT_SESSIONS = 100
 
-const USAGE = 'Usage: /usage-dial, /usage-dial credits, or /usage-dial credits <balance> (for example 12.78)'
+const USAGE = 'Usage: /usage-dial, /usage-dial credits, or /usage-dial <balance> (for example 12.78)'
 
 const HOUR = 3_600_000
 
@@ -54,7 +54,7 @@ const NO_TOTALS: Lifetime = {
 const lifetime = atom({ plugin: 'usage-dial', key: 'lifetime' } as const, NO_TOTALS)
 
 // Claude Code does not give mods the credit balance, so the person enters it once
-// (/usage-dial credits 12.78) and the pane counts down from it.
+// (/usage-dial 12.78) and the pane counts down from it.
 const credits = atom({ plugin: 'usage-dial', key: 'credits' } as const, null as Credits | null)
 
 // What the person has opened in the pane: the details, and the field for the balance.
@@ -732,7 +732,7 @@ export const register: Register = on => {
       $.command.register({
         name: 'usage-dial',
         description: 'Open the usage stats pane, or set your usage-credit balance',
-        argumentHint: '[credits <balance>]',
+        argumentHint: '[balance]',
         // Runs while Claude is working too, instead of waiting for the turn to end.
         immediate: true,
       }),
@@ -791,7 +791,8 @@ export const register: Register = on => {
   on('command.run', { command: 'usage-dial' }, async ($, e) => {
     const answer = (text: string) => ({ text, isTextDisplayOnly: true as const })
     const args = e.args.trim()
-    const balance = /^credits\s+(.+)$/i.exec(args)?.[1]
+    // The balance, after the word credits or alone; what starts as an amount is meant as one.
+    const balance = /^(?:credits\s+)?([-$.\d].*)$/i.exec(args)?.[1] ?? /^credits\s+(.+)$/i.exec(args)?.[1]
     // Run just as the session starts, it waits until the figures are in.
     await quietly($, () => sync($))
     try {
@@ -804,7 +805,7 @@ export const register: Register = on => {
         return answer(
           c
             ? `About ${usd(creditsLeft(c))} left (${usd(c.balanceUsd)} entered ${c.setAt.slice(0, 10)}, ${usd(c.spentUsd)} spent since).`
-            : 'No balance set. Copy it from Settings → Usage → Current balance: /usage-dial credits 12.78',
+            : 'No balance set. Copy it from Settings → Usage → Current balance: /usage-dial 12.78',
         )
       }
     } catch (error) {

@@ -67,7 +67,7 @@ To update, run `claude plugin marketplace update usage-dial`, then `claude plugi
 | Command | What it does |
 | --- | --- |
 | `/usage-dial` | Opens the pane. Where no pane can be shown, it prints the main figures instead |
-| `/usage-dial credits 12.78` | Sets your usage-credit balance (copy it from Settings → Usage → Current balance) |
+| `/usage-dial 12.78` | Sets your usage-credit balance (copy it from Settings → Usage → Current balance). `/usage-dial credits 12.78` does the same |
 | `/usage-dial credits` | Shows the estimated balance left |
 
 The commands work while Claude is busy, and their answers aren't sent to Claude, so checking your usage doesn't add to it.

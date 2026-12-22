@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.2
+
+- `/usage-dial 12.78` sets the credit balance; the word `credits` can be left out.
+
 ## 0.4.1
 
 - The pane is steady. It is redrawn only when a figure in it changes, not twice a second, and countdowns go by the minute.

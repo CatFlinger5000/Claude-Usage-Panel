@@ -929,6 +929,16 @@ test('a balance is read as typed or refused, never misread', async ($, on) => {
     expect((await $.command.run(run(`credits ${bad}`))).text).toContain(`"${bad}" is not a balance.`)
   expect(it.store.get('credits').value.balanceUsd).toBe(1234.5)
   expect((await $.command.run(run('credit 5'))).text).toContain('Usage: /usage-dial')
+
+  // The word credits can be left out, and nothing is misread for that either.
+  for (const [typed, balanceUsd] of [['150.18', 150.18], [' $20 ', 20], ['1,234.50', 1234.5]] as const) {
+    expect((await $.command.run(run(typed))).text).toContain('balance set to $')
+    expect(it.store.get('credits').value.balanceUsd).toBe(balanceUsd)
+  }
+  for (const bad of ['12,78', '-5', '12.789', '1 2', '$', '5 dollars'])
+    expect((await $.command.run(run(bad))).text).toContain(`"${bad}" is not a balance.`)
+  for (const other of ['help', 'abc']) expect((await $.command.run(run(other))).text).toBe('Usage: /usage-dial, /usage-dial credits, or /usage-dial <balance> (for example 12.78)')
+  expect(it.store.get('credits').value.balanceUsd).toBe(1234.5)
 })
 
 test('times and large numbers read right at their edges', async ($, on) => {
