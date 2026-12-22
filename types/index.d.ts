@@ -8,6 +8,8 @@ export type SessionCounts = Tokens & {
   replies: number
   lastTurnTokens: number
   model: string
+  /** What the session had cost before the mod began to count its replies; unknown for one first counted by 0.2.5 or older. */
+  costBefore?: number
 }
 
 export type Live = SessionCounts & {
@@ -19,6 +21,8 @@ export type Live = SessionCounts & {
   costUsd: number
   limits: Limit[]
   startedAt: number
+  /** What the turns now running have used so far, by agent id, "main" for the conversation's own. */
+  running?: Record<string, { turnId: string; used: Tokens }>
 }
 
 export type Lifetime = Tokens & {
@@ -40,8 +44,16 @@ export type Credits = {
   spentUsd: number
 }
 
+/** What the person has opened in the pane. */
+export type View = {
+  isDetailed: boolean
+  /** Whether the field for the credit balance shows, and what was wrong with the last text in it. */
+  isEditing: boolean
+  problem?: string
+}
+
 declare module 'claude-code' {
   interface PluginState {
-    'usage-panel': { live: Live; lifetime: Lifetime; credits: Credits | null }
+    'usage-panel': { live: Live; lifetime: Lifetime; credits: Credits | null; view: View; beat: number }
   }
 }

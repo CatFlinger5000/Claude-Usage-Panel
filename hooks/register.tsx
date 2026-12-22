@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, PromptOrigin, Register } from 'claude-code'
+import type { EngineInterface, PromptOrigin, Register, RenderChildren, SessionUsage, TurnUsage } from 'claude-code'
 
-import type { Credits, Lifetime, Limit, Live, SessionCounts, Tokens } from '../types'
+import type { Credits, Lifetime, Limit, Live, SessionCounts, Tokens, View } from '../types'
 
 const PANE = 'usage'
 const TITLE = 'Usage'
@@ -10,13 +10,19 @@ const TITLE = 'Usage'
 const STORE_KEY = 'lifetime'
 const CREDITS_KEY = 'credits'
 const COUNTS_KEY = 'sessionCounts'
+const DETAILS_KEY = 'isDetailed'
 
 // How many sessions' own counts are kept, for when one is resumed.
 const KEPT_SESSIONS = 100
 
 const USAGE = 'Usage: /usage-panel, /usage-panel credits, or /usage-panel credits <balance> (for example 12.78)'
 
+const HOUR = 3_600_000
+
 const ZERO: Tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+
+// The main conversation among the loops whose turns are running; the rest go by agent id.
+const MAIN = 'main'
 
 const NO_COUNTS: SessionCounts = { ...ZERO, messages: 0, replies: 0, lastTurnTokens: 0, model: '' }
 
@@ -42,7 +48,31 @@ const lifetime = atom({ plugin: 'usage-panel', key: 'lifetime' } as const, {
 // (/usage-panel credits 12.78) and the pane counts down from it.
 const credits = atom({ plugin: 'usage-panel', key: 'credits' } as const, null as Credits | null)
 
+// What the person has opened in the pane: the details, and the field for the balance.
+const view = atom({ plugin: 'usage-panel', key: 'view' } as const, { isDetailed: false, isEditing: false } as View)
+
+// The time the pane was last asked to move its clocks on; it reads this to be drawn again.
+const beat = atom({ plugin: 'usage-panel', key: 'beat' } as const, 0)
+
 const total = (t: Tokens) => t.input + t.output + t.cacheRead + t.cacheWrite
+
+const tokensOf = (u: TurnUsage): Tokens => ({
+  input: u.input_tokens,
+  output: u.output_tokens,
+  cacheRead: u.cache_read_input_tokens,
+  cacheWrite: u.cache_creation_input_tokens,
+})
+
+const plusTokens = <T extends Tokens>(to: T, add: Partial<Tokens>): T => ({
+  ...to,
+  input: to.input + (add.input ?? 0),
+  output: to.output + (add.output ?? 0),
+  cacheRead: to.cacheRead + (add.cacheRead ?? 0),
+  cacheWrite: to.cacheWrite + (add.cacheWrite ?? 0),
+})
+
+// With what turns still running have used so far, which is not in the totals yet.
+const soFar = <T extends Tokens>(to: T, s: Live): T => Object.values(s.running ?? {}).reduce((sum, turn) => plusTokens(sum, turn.used), to)
 
 // Each unit starts where the one below would round up to 1000 of itself.
 function short(n: number): string {
@@ -68,6 +98,36 @@ function barStyle(percent: number, isTerminal: boolean) {
   }
 }
 
+// How full the context window is, as the ring an app draws. A drawing cannot follow the
+// app's theme, so its colors are ones that read on a light and a dark background alike.
+function ringSvg(percent: number): string {
+  const r = 26
+  const around = 2 * Math.PI * r
+  const filled = (Math.max(0, Math.min(100, percent)) / 100) * around
+  const [from, to] = percent >= 90 ? ['#f08a80', '#d9534a'] : percent >= 75 ? ['#edb95e', '#d08a20'] : ['#86bdf7', '#4a8fe0']
+  const arc =
+    filled > 0
+      ? `<circle class="arc" cx="32" cy="32" r="${r}" fill="none" stroke="url(#g)" stroke-width="7" stroke-linecap="round" stroke-dasharray="${filled.toFixed(1)} ${around.toFixed(1)}" transform="rotate(-90 32 32)"/>`
+      : ''
+  return (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="56" height="56" viewBox="0 0 64 64">' +
+    `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${from}"/><stop offset="1" stop-color="${to}"/></linearGradient></defs>` +
+    `<style>.arc{animation:fill .7s ease-out}@keyframes fill{from{stroke-dasharray:0 ${around.toFixed(1)}}}@media (prefers-reduced-motion:reduce){.arc{animation:none}}</style>` +
+    `<circle cx="32" cy="32" r="${r}" fill="none" stroke="#808080" stroke-opacity=".28" stroke-width="7"/>${arc}</svg>`
+  )
+}
+
+// Whole-percent widths that fill a bar: every part that is not nothing shows, and the
+// largest gives up the room for it.
+function shares(parts: number[]): number[] {
+  const sum = parts.reduce((a, b) => a + b, 0)
+  if (sum <= 0) return parts.map(() => 0)
+  const widths = parts.map(n => (n > 0 ? Math.max(1, Math.round((n / sum) * 100)) : 0))
+  const largest = widths.indexOf(Math.max(...widths))
+  widths[largest]! += 100 - widths.reduce((a, b) => a + b, 0)
+  return widths
+}
+
 function duration(ms: number): string {
   const minutes = Math.max(0, Math.floor(ms / 60_000))
   const h = Math.floor(minutes / 60)
@@ -75,17 +135,60 @@ function duration(ms: number): string {
   return h > 0 ? `${h}h ${minutes % 60}m` : `${minutes}m`
 }
 
+// \s, not a space: newer runtimes put a narrow no-break space before AM and PM.
+const clockTime = (at: Date) =>
+  at.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).replace(':00', '').replace(/\s/g, '').toLowerCase()
+
+// A day or more in days and hours, less than that to the second.
+function countdown(ms: number): string {
+  if (ms >= 24 * HOUR) return duration(ms)
+  const seconds = Math.max(0, Math.floor(ms / 1000))
+  const h = Math.floor(seconds / 3600)
+  const m = Math.floor((seconds % 3600) / 60)
+  return [h > 0 && `${h}h`, (h > 0 || m > 0) && `${m}m`, `${seconds % 60}s`].filter(Boolean).join(' ')
+}
+
 function resetText(iso: string, now: number): string {
   const at = new Date(iso)
   const ms = at.getTime() - now
   if (Number.isNaN(ms)) return ''
   if (ms <= 0) return 'Resetting now'
-  // \s, not a space: newer runtimes put a narrow no-break space before AM and PM.
-  const time = at.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).replace(':00', '').replace(/\s/g, '').toLowerCase()
+  const time = clockTime(at)
   const sameDay = at.toDateString() === new Date(now).toDateString()
   const when = sameDay ? time : `${at.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}, ${time}`
   return `Resets ${when} · in ${duration(ms)}`
 }
+
+// The reset as it fits under a bar: how long while that is hours, else the day.
+function shortReset(iso: string, now: number): string {
+  const at = new Date(iso)
+  const ms = at.getTime() - now
+  if (Number.isNaN(ms)) return ''
+  if (ms <= 0) return 'Resetting now'
+  if (ms < 24 * HOUR) return `Resets in ${countdown(ms)}`
+  return `Resets ${at.toLocaleDateString('en-US', { weekday: 'short' })} ${clockTime(at)}`
+}
+
+// Where a limit is heading if the rest of its window goes as it has so far. Nothing is
+// said of the first tenth of a window, which is too little to go by.
+function pace(l: Limit, now: number): { text: string; isShort: boolean } | undefined {
+  const length = l.kind === 'five_hour' ? 5 * HOUR : l.kind.startsWith('seven_day') ? 7 * 24 * HOUR : 0
+  const left = l.resetsAt ? new Date(l.resetsAt).getTime() - now : NaN
+  const gone = length - left
+  if (!(left > 0 && gone >= length / 10) || l.percentUsed <= 0 || l.percentUsed >= 100) return undefined
+  const atReset = (l.percentUsed / gone) * length
+  if (atReset < 100) return { text: `~${Math.round(atReset)}% by reset`, isShort: false }
+  return { text: `at this pace, used up in ${duration(((100 - l.percentUsed) / l.percentUsed) * gone)}`, isShort: true }
+}
+
+// "claude-opus-5-6" as Claude's own model picker writes it.
+function modelName(id: string): string {
+  const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(?:\[.*\])?$/.exec(id)
+  if (!m) return id.replace(/^claude-/, '')
+  return `${m[1]![0]!.toUpperCase()}${m[1]!.slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ''}`
+}
+
+const day = (iso: string) => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
 
 // The same titles Claude's /usage screen uses.
 function limitTitle(kind: string): string {
@@ -196,20 +299,20 @@ async function changeLifetime($: EngineInterface, next: (old: Lifetime) => Lifet
 
 // Adds to this session's counts and to the all-time totals. The session's own come
 // first, in memory, so the pane stays right even where the store cannot be written.
-async function count($: EngineInterface, add: Partial<Tokens> & { messages?: number; replies?: number }, last: Partial<SessionCounts> = {}) {
+// `loop` is whose turn has ended: its running figures give way to the turn's own total.
+async function count($: EngineInterface, add: Partial<Tokens> & { messages?: number; replies?: number }, last: Partial<SessionCounts> = {}, loop?: string) {
   const plus = <T extends Tokens & { messages: number; replies: number }>(to: T): T => ({
-    ...to,
-    input: to.input + (add.input ?? 0),
-    output: to.output + (add.output ?? 0),
-    cacheRead: to.cacheRead + (add.cacheRead ?? 0),
-    cacheWrite: to.cacheWrite + (add.cacheWrite ?? 0),
+    ...plusTokens(to, add),
     messages: to.messages + (add.messages ?? 0),
     replies: to.replies + (add.replies ?? 0),
   })
-  const { sessionId } = await update($, live, l => ({ ...plus(l), ...last }))
+  const { sessionId, costBefore } = await update($, live, l => {
+    const { [loop ?? '']: _ended, ...running } = l.running ?? {}
+    return { ...plus(l), ...last, running }
+  })
   await change<Record<string, SessionCounts>>($, COUNTS_KEY, (all = {}) => {
     const { [sessionId]: mine = NO_COUNTS, ...others } = all
-    return Object.fromEntries([...Object.entries(others), [sessionId, { ...plus(mine), ...last }] as const].slice(-KEPT_SESSIONS))
+    return Object.fromEntries([...Object.entries(others), [sessionId, { ...plus(mine), ...last, costBefore }] as const].slice(-KEPT_SESSIONS))
   })
   await changeLifetime($, plus)
 }
@@ -259,7 +362,7 @@ async function openSession($: EngineInterface) {
     ...NO_COUNTS,
     // The same session is opened again by a reload, or by two events at once: then the
     // counts in memory are the newer ones.
-    ...(l.sessionId === id ? l : kept?.[id]),
+    ...(l.sessionId === id ? l : (kept?.[id] ?? { costBefore: costUsd })),
     sessionId: id,
     startedAt: usage.startedAt,
     contextTokens: usage.context.tokens,
@@ -268,6 +371,8 @@ async function openSession($: EngineInterface) {
     costUsd,
     limits,
   }))
+  const isDetailed = (await $.store.get(DETAILS_KEY)) === true
+  await update($, view, v => ({ ...v, isDetailed }))
   await recordCost($, id, costUsd, limits)
 }
 
@@ -275,6 +380,33 @@ async function openSession($: EngineInterface) {
 // so every event first checks that the figures are for the session it belongs to.
 async function sync($: EngineInterface) {
   if ((await read($, live)).sessionId !== (await $.session.id())) await openSession($)
+}
+
+// Takes in the engine's own figures: the context, the limits and the cost.
+async function measure($: EngineInterface, usage: Pick<SessionUsage, 'context' | 'rateLimits' | 'cost'>) {
+  await sync($)
+  const limits = toLimits(usage.rateLimits)
+  const figures = {
+    contextTokens: usage.context.tokens,
+    contextWindow: usage.context.window,
+    contextPercent: usage.context.percent,
+    limits,
+  }
+  const old = await read($, live)
+  const costUsd = usage.cost?.usd ?? old.costUsd
+  const isSame = JSON.stringify({ ...figures, costUsd }) === JSON.stringify({ ...Object.fromEntries(Object.keys(figures).map(k => [k, old[k as keyof Live]])), costUsd: old.costUsd })
+  if (!isSame) await update($, live, l => ({ ...l, ...figures, costUsd }))
+  if (usage.cost) await recordCost($, old.sessionId, costUsd, limits)
+}
+
+// Once a second while someone can see the pane, and once a minute to be safe where a
+// surface does not say that it shows it. The field for the balance is left in peace.
+async function tick($: EngineInterface, isMinute: boolean) {
+  const isSeen = isMinute || (await $.ui.panes()).some(pane => pane.id === PANE && pane.isShown)
+  if (!isSeen || (await read($, view)).isEditing) return
+  await measure($, await $.session.usage())
+  const now = await $.clock.now()
+  await update($, beat, () => now)
 }
 
 async function version($: EngineInterface): Promise<string> {
@@ -287,8 +419,9 @@ async function version($: EngineInterface): Promise<string> {
 
 // The pane's main figures as plain lines, for /usage-panel where no pane can be drawn.
 async function summary($: EngineInterface): Promise<string> {
-  const s = await read($, live)
-  const life = await read($, lifetime)
+  const kept = await read($, live)
+  const s = soFar(kept, kept)
+  const life = soFar(await read($, lifetime), kept)
   const wallet = await read($, credits)
   const now = await $.clock.now()
   const lines = [
@@ -303,17 +436,18 @@ async function summary($: EngineInterface): Promise<string> {
     `Tokens: ${short(total(s))} this session · ${short(total(life))} all time`,
     `Messages: ${s.messages} · Replies: ${s.replies} · Sessions: ${short(life.sessions)}`,
   )
-  if (s.model !== '') lines.push(`Model: ${s.model.replace(/^claude-/, '')}`)
+  if (s.model !== '') lines.push(`Model: ${modelName(s.model)}`)
   return lines.join('\n')
 }
 
-async function setBalance($: EngineInterface, text: string): Promise<string> {
+// False where the text is no balance; nothing is saved then.
+async function setBalance($: EngineInterface, text: string): Promise<boolean> {
   const balanceUsd = parseBalance(text)
-  if (balanceUsd === undefined) return `"${text}" is not a balance. ${USAGE}`
+  if (balanceUsd === undefined) return false
   const next: Credits = { balanceUsd, setAt: new Date(await $.clock.now()).toISOString(), spentUsd: 0 }
   await $.store.set(CREDITS_KEY, next)
   await update($, credits, () => next)
-  return `Usage-credit balance set to ${usd(balanceUsd)}. The pane counts down from here as credits are spent.`
+  return true
 }
 
 export const register: Register = on => {
@@ -330,8 +464,8 @@ export const register: Register = on => {
       }),
     )
     await quietly($, () => openSession($))
-    // "in 2h 5m" and "3h ago" move on while the session sits idle.
-    await quietly($, async () => $.clock.every(60_000, () => $.ui.invalidate('ui.render')))
+    let ticks = 0
+    await quietly($, async () => $.clock.every(1000, () => void quietly($, () => tick($, ++ticks % 60 === 0))))
 
     return result
   })
@@ -384,7 +518,10 @@ export const register: Register = on => {
     const args = e.args.trim()
     const balance = /^credits\s+(.+)$/i.exec(args)?.[1]
     try {
-      if (balance !== undefined) return answer(await setBalance($, balance))
+      if (balance !== undefined) {
+        if (!(await setBalance($, balance))) return answer(`"${balance}" is not a balance. ${USAGE}`)
+        return answer(`Usage-credit balance set to ${usd(parseBalance(balance)!)}. The pane counts down from here as credits are spent.`)
+      }
       if (/^credits$/i.test(args)) {
         const c = await loadCredits($)
         return answer(
@@ -424,20 +561,34 @@ export const register: Register = on => {
     return result
   })
 
+  // A long turn makes many requests; each one's tokens show as it ends, not at the turn's end.
+  on('turn.step', async function* ($, e, next) {
+    const result = yield* next(e)
+    const u = result.usage
+    if (u) {
+      await quietly($, async () => {
+        await sync($)
+        const loop = e.agentId ?? MAIN
+        await update($, live, l => {
+          const before = l.running?.[loop]
+          const used = plusTokens(before?.turnId === e.turnId ? before.used : ZERO, tokensOf(u))
+          return { ...l, running: { ...l.running, [loop]: { turnId: e.turnId, used } } }
+        })
+      })
+    }
+
+    return result
+  })
+
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
     const u = e.usage
     if (u) {
-      const used: Tokens = {
-        input: u.input_tokens,
-        output: u.output_tokens,
-        cacheRead: u.cache_read_input_tokens,
-        cacheWrite: u.cache_creation_input_tokens,
-      }
+      const used = tokensOf(u)
       await quietly($, async () => {
         await sync($)
-        if (e.agentId) await count($, used)
-        else await count($, { ...used, replies: 1 }, { lastTurnTokens: total(used), model: u.model })
+        if (e.agentId) await count($, used, {}, e.agentId)
+        else await count($, { ...used, replies: 1 }, { lastTurnTokens: total(used), model: u.model }, MAIN)
       })
     }
 
@@ -445,175 +596,276 @@ export const register: Register = on => {
   })
 
   on('session.measure', async ($, e, next) => {
-    await quietly($, async () => {
-      await sync($)
-      const limits = toLimits(e.rateLimits)
-      const now = await update($, live, l => ({
-        ...l,
-        contextTokens: e.context.tokens,
-        contextWindow: e.context.window,
-        contextPercent: e.context.percent,
-        costUsd: e.cost?.usd ?? l.costUsd,
-        limits,
-      }))
-      if (e.cost) await recordCost($, now.sessionId, e.cost.usd, limits)
-    })
+    await quietly($, () => measure($, e))
 
     return next(e)
   })
 
+  // Drawn as Claude's own Usage page is: plain headings, dim captions, blue bars, and
+  // color otherwise kept for what needs a look.
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
-    const s = await read($, live)
-    const life = await read($, lifetime)
+    const { Box, Text, Button, Input } = $.ui.resolve(e)
+    const Svg = e.surface === 'terminal' ? undefined : $.ui.resolve(e).Svg
+    const isTerminal = e.surface === 'terminal'
+    const kept = await read($, live)
+    const s = soFar(kept, kept)
+    const life = soFar(await read($, lifetime), kept)
+    await read($, beat)
     const wallet = await read($, credits)
+    const { isDetailed, isEditing, problem } = await read($, view)
     const now = await $.clock.now()
 
-    const heading = (text: string) => (
-      <Box marginTop={1}>
-        <Text bold color="claude">
-          {text}
-        </Text>
-      </Box>
-    )
-    const row = (label: string, value: string, color?: string) => (
-      <Box flexDirection="row" justifyContent="space-between">
+    const row = (label: string, value: string) => (
+      <Box flexDirection="row" justifyContent="space-between" gap={1}>
         <Text dimColor>{label}</Text>
-        <Text color={color} tabular>
-          {value}
-        </Text>
+        <Text tabular>{value}</Text>
       </Box>
     )
-    // A usage bar with the figure to its right, and in the short view its name to its left.
-    const meter = (percent: number, label: string, name?: string) => {
-      const filled = Math.round(Math.max(0, Math.min(100, percent)))
-      const { height, track, fill } = barStyle(percent, e.surface === 'terminal')
-      return (
-        <Box flexDirection="row" alignItems="center" gap={1} key={name}>
-          {name !== undefined && (
-            <Box width={8}>
-              <Text dimColor>{name}</Text>
-            </Box>
-          )}
-          <Box flexGrow={1} height={height} backgroundColor={track}>
-            {filled > 0 && <Box width={`${filled}%`} height={height} backgroundColor={fill} />}
-          </Box>
-          <Text tabular>{label}</Text>
-        </Box>
-      )
-    }
-    const note = (text: string) => (
-      <Text dimColor wrap="wrap">
+    const heading = (title: string, value?: string) => (
+      <Box flexDirection="row" justifyContent="space-between" gap={1}>
+        <Text weight="semibold">{title}</Text>
+        {value !== undefined && <Text tabular>{value}</Text>}
+      </Box>
+    )
+    const caption = (text: string, color?: string) => (
+      <Text size="caption" dimColor={color === undefined} color={color} wrap="wrap" tabular>
         {text}
       </Text>
     )
-    // Token table: label, this session, all time, in right-aligned columns.
-    const cell = (text: string, bold?: boolean, dim?: boolean) => (
-      <Box width={9} justifyContent="flex-end">
-        <Text tabular bold={bold} dimColor={dim}>
-          {text}
-        </Text>
-      </Box>
-    )
-    const tokenRow = (label: string, session: number, all: number, bold?: boolean) => (
-      <Box flexDirection="row" justifyContent="space-between">
-        <Text dimColor={!bold} bold={bold}>
-          {label}
-        </Text>
-        <Box flexDirection="row">
-          {cell(short(session), bold)}
-          {cell(short(all), bold)}
+    const bar = (percent: number) => {
+      const filled = Math.round(Math.max(0, Math.min(100, percent)))
+      const { height, track, fill } = barStyle(percent, isTerminal)
+      return (
+        <Box flexGrow={1} height={height} backgroundColor={track}>
+          {filled > 0 && <Box width={`${filled}%`} height={height} backgroundColor={fill} />}
         </Box>
-      </Box>
+      )
+    }
+    const usedUp = isUsedUp(s.limits, now) && (
+      <Text color="warning">{wallet ? '● Paying from usage credits now' : '● Plan limit used up'}</Text>
     )
-
-    const pct = s.contextPercent ?? 0
-    const plan = s.limits.filter(l => l.kind !== 'spend_limit')
-    const spend = s.limits.find(l => l.kind === 'spend_limit')
-    const perReply = s.replies > 0 ? s.costUsd / s.replies : 0
 
     // Above the prompt, and as the desktop app's small widget, there is room for a few
     // rows: what is worth a glance, with the rest in /usage-panel's text.
     if (e.props.placement === 'inline' || e.props.placement === 'widget') {
+      const glance = (name: string, percent: number, label: string) => (
+        <Box flexDirection="row" alignItems="center" gap={1} key={name}>
+          <Box width={8}>
+            <Text dimColor>{name}</Text>
+          </Box>
+          {bar(percent)}
+          <Text tabular>{label}</Text>
+        </Box>
+      )
       const until = (l: Limit) => {
         const ms = l.resetsAt ? new Date(l.resetsAt).getTime() - now : NaN
         return ms > 0 ? ` · ${duration(ms)}` : ''
       }
       return (
         <Box flexDirection="column" paddingX={1}>
-          {meter(pct, s.contextPercent === undefined ? 'no reply yet' : `${pct}%`, 'Context')}
-          {s.limits.map(l => meter(l.percentUsed, `${l.percentUsed}%${until(l)}`, shortTitle(l.kind)))}
-          {isUsedUp(s.limits, now) && <Text color="warning">{wallet ? '● Paying from usage credits now' : '● Plan limit used up'}</Text>}
+          {glance('Context', s.contextPercent ?? 0, s.contextPercent === undefined ? 'no reply yet' : `${s.contextPercent}%`)}
+          {s.limits.map(l => glance(shortTitle(l.kind), l.percentUsed, `${l.percentUsed}%${until(l)}`))}
+          {usedUp}
           {row('Cost (est.)', `${usd(s.costUsd)} · ${usd(life.costUsd)} all time`)}
           {wallet && row('Credits (est.)', usd(creditsLeft(wallet)))}
         </Box>
       )
     }
 
-    const costedSessions = Object.keys(life.sessionCosts ?? {}).length
-    const perSession = costedSessions > 0 ? life.costUsd / costedSessions : 0
-
-    return (
-      <Box flexDirection="column" paddingX={1}>
-        {heading('Context window')}
-        {s.contextPercent === undefined ? (
-          note('Waiting for the first reply.')
-        ) : (
+    const context = () => {
+      if (s.contextPercent === undefined) {
+        return (
           <Box flexDirection="column">
-            {meter(pct, `${pct}%`)}
-            {note(`${short(s.contextTokens ?? 0)} of ${short(s.contextWindow)} tokens · ${short(Math.max(0, s.contextWindow - (s.contextTokens ?? 0)))} left`)}
+            {heading('Context window')}
+            {caption('Waiting for the first reply.')}
           </Box>
-        )}
-
-        {plan.length === 0 && heading('Plan usage')}
-        {plan.length === 0 && note('No limit reading yet.')}
-        {plan.map(l => (
-          <Box flexDirection="column" key={l.kind}>
-            {heading(limitTitle(l.kind))}
-            {meter(l.percentUsed, `${l.percentUsed}% used`)}
-            {l.resetsAt && note(resetText(l.resetsAt, now))}
-          </Box>
-        ))}
-
-        {heading('Usage credits')}
-        {isUsedUp(s.limits, now) && <Text color="warning">{wallet ? '● Paying from usage credits now' : '● Plan limit used up'}</Text>}
-        {wallet && row('Balance (est.)', usd(creditsLeft(wallet)), 'claude')}
-        {wallet && row('Spent since set', usd(wallet.spentUsd))}
-        {wallet &&
-          note(`${usd(wallet.balanceUsd)} entered ${wallet.setAt.slice(0, 10)}, less what was spent while a limit was used up. Auto-reload top-ups are not seen: update it with /usage-panel credits <balance>.`)}
-        {!wallet && note('Copy your balance from Settings → Usage → Current balance, then run /usage-panel credits 12.78. The pane counts down from it.')}
-        {spend && (
+        )
+      }
+      const left = `${short(Math.max(0, s.contextWindow - (s.contextTokens ?? 0)))} left`
+      const used = `${short(s.contextTokens ?? 0)} of ${short(s.contextWindow)} tokens`
+      if (!Svg) {
+        return (
           <Box flexDirection="column">
-            {meter(spend.percentUsed, `${spend.percentUsed}% used`)}
-            {note(`${limitTitle(spend.kind)}${spend.resetsAt ? ` · ${resetText(spend.resetsAt, now)}` : ''}`)}
+            {heading('Context window', `${s.contextPercent}%`)}
+            {bar(s.contextPercent)}
+            {caption(`${used} · ${left}`)}
           </Box>
-        )}
-
-        {heading('Cost (est.)')}
-        {row('This session', usd(s.costUsd), 'claude')}
-        {row('Per reply (avg)', usd(perReply))}
-        {row('All time', usd(life.costUsd))}
-        {row('Per session (avg)', usd(perSession))}
-        {note(`Claude Code's estimate at API rates${life.costSince ? `; all time counts sessions since ${life.costSince.slice(0, 10)}` : ''}. On a Pro or Max plan you pay the plan price, plus any usage credits.`)}
-
-        {heading('Tokens')}
-        <Box flexDirection="row" justifyContent="flex-end">
-          {cell('Session', false, true)}
-          {cell('All time', false, true)}
+        )
+      }
+      return (
+        <Box flexDirection="row" alignItems="center" gap={2}>
+          <Svg source={ringSvg(s.contextPercent)} alt={`Context window ${s.contextPercent}% full`} width={56} height={56} />
+          <Box flexDirection="column">
+            <Text weight="semibold">Context window</Text>
+            <Text size="title" weight="semibold" tabular>{`${s.contextPercent}%`}</Text>
+            {caption(used)}
+          </Box>
         </Box>
-        {tokenRow('Input', s.input, life.input)}
-        {tokenRow('Output', s.output, life.output)}
-        {tokenRow('Cache read', s.cacheRead, life.cacheRead)}
-        {tokenRow('Cache write', s.cacheWrite, life.cacheWrite)}
-        {tokenRow('Total', total(s), total(life), true)}
+      )
+    }
 
-        {heading('Activity')}
+    const limit = (l: Limit) => {
+      const going = pace(l, now)
+      const reset = l.resetsAt ? shortReset(l.resetsAt, now) : ''
+      return (
+        <Box flexDirection="column" key={l.kind} rowGap={isTerminal ? 0 : 0.5}>
+          {heading(limitTitle(l.kind), `${l.percentUsed}%`)}
+          {bar(l.percentUsed)}
+          {going?.isShort && caption(going.text.replace(/^./, c => c.toUpperCase()), 'warning')}
+          <Box flexDirection="row" justifyContent="space-between" gap={1}>
+            {caption(reset)}
+            {going && !going.isShort && caption(going.text)}
+          </Box>
+        </Box>
+      )
+    }
+
+    const edit = (isOpen: boolean) => update($, view, v => ({ ...v, isEditing: isOpen, problem: undefined }))
+    const save = async (text: string) => {
+      try {
+        const isSaved = await setBalance($, text)
+        await update($, view, v => ({ ...v, isEditing: !isSaved, problem: isSaved ? undefined : 'Type an amount, such as 12.78.' }))
+      } catch (error) {
+        await update($, view, v => ({ ...v, problem: `Not saved: ${error instanceof Error ? error.message : String(error)}` }))
+      }
+    }
+    const balance = () => (
+      <Box flexDirection="column" rowGap={isTerminal ? 0 : 0.5}>
+        {heading('Usage credits', wallet ? usd(creditsLeft(wallet)) : undefined)}
+        {!isEditing && caption(wallet ? `Estimate · ${usd(wallet.spentUsd)} spent since ${day(wallet.setAt).replace(/,.*/, '')}` : 'Add your balance to track it here.')}
+        {isEditing && <Input key="balance" placeholder="12.78" submitLabel="save" autoFocus onSubmit={text => save(text)} />}
+        {isEditing && caption(problem ?? 'It is in Settings → Usage.', problem && 'error')}
+        <Box flexDirection="row">
+          {isEditing ? (
+            <Button key="cancel-balance" onPress={() => edit(false)}>
+              Cancel
+            </Button>
+          ) : (
+            <Button key="edit-balance" onPress={() => edit(true)}>
+              {wallet ? 'Update balance' : 'Add balance'}
+            </Button>
+          )}
+        </Box>
+      </Box>
+    )
+
+    const figure = (value: string, label: string) => (
+      <Box flexDirection="column" width="50%">
+        <Text size="title" weight="semibold" tabular>
+          {value}
+        </Text>
+        {caption(label)}
+      </Box>
+    )
+
+    // The bar's colors are the table's dots, so that the table is its key.
+    const kinds = [
+      { label: 'Input', key: 'input', color: 'success' },
+      { label: 'Output', key: 'output', color: 'claude' },
+      { label: 'Cache read', key: 'cacheRead', color: 'suggestion' },
+      { label: 'Cache write', key: 'cacheWrite', color: 'merged' },
+    ] as const
+    const cell = (value: RenderChildren) => (
+      <Box width={isTerminal ? 10 : 8} flexShrink={0} justifyContent="flex-end">
+        {value}
+      </Box>
+    )
+    const tokens = () => {
+      const { height, track } = barStyle(0, isTerminal)
+      const widths = shares(kinds.map(k => s[k.key]))
+      return (
+        <Box flexDirection="column">
+          <Box flexDirection="row" justifyContent="space-between">
+            <Text weight="semibold">Tokens</Text>
+            <Box flexDirection="row">
+              {cell(caption('Session'))}
+              {cell(caption('All time'))}
+            </Box>
+          </Box>
+          <Box flexDirection="row" height={height} backgroundColor={track} marginY={isTerminal ? 0 : 0.5}>
+            {kinds.map((k, i) => widths[i]! > 0 && <Box key={k.key} width={`${widths[i]}%`} height={height} backgroundColor={k.color} />)}
+          </Box>
+          {kinds.map(k => (
+            <Box flexDirection="row" justifyContent="space-between" key={k.label}>
+              <Box flexDirection="row" gap={1}>
+                <Text color={k.color}>●</Text>
+                <Text dimColor wrap="truncate">
+                  {k.label}
+                </Text>
+              </Box>
+              <Box flexDirection="row">
+                {cell(<Text tabular>{short(s[k.key])}</Text>)}
+                {cell(<Text tabular>{short(life[k.key])}</Text>)}
+              </Box>
+            </Box>
+          ))}
+          <Box flexDirection="row" justifyContent="space-between">
+            <Text weight="semibold">Total</Text>
+            <Box flexDirection="row">
+              {cell(
+                <Text weight="semibold" tabular>
+                  {short(total(s))}
+                </Text>,
+              )}
+              {cell(
+                <Text weight="semibold" tabular>
+                  {short(total(life))}
+                </Text>,
+              )}
+            </Box>
+          </Box>
+        </Box>
+      )
+    }
+
+    const costed = Object.keys(life.sessionCosts ?? {}).length
+    const details = () => (
+      <Box flexDirection="column">
+        {s.model !== '' && row('Model', modelName(s.model))}
+        {s.startedAt > 0 && row('Started', `${duration(now - s.startedAt)} ago`)}
         {row('Your messages', `${s.messages} · ${short(life.messages)} all time`)}
         {row('Claude replies', `${s.replies} · ${short(life.replies)} all time`)}
         {row('Last reply', `${short(s.lastTurnTokens)} tokens`)}
         {row('Sessions', short(life.sessions))}
-        {s.startedAt > 0 && row('Started', `${duration(now - s.startedAt)} ago`)}
-        {s.model !== '' && row('Model', s.model.replace(/^claude-/, ''))}
+        {s.costBefore !== undefined && s.replies > 0 && row('Cost per reply', usd(Math.max(0, s.costUsd - s.costBefore) / s.replies))}
+        {costed > 0 && row('Cost per session', usd(life.costUsd / costed))}
+        {life.costSince && row('Costs since', day(life.costSince))}
+      </Box>
+    )
+    const toggle = async () => {
+      await update($, view, v => ({ ...v, isDetailed: !isDetailed }))
+      await quietly($, () => $.store.set(DETAILS_KEY, !isDetailed))
+    }
+
+    return (
+      <Box flexDirection="column" paddingX={1} rowGap={isTerminal ? 1 : 2}>
+        {context()}
+        {usedUp}
+        {s.limits.length === 0 && (
+          <Box flexDirection="column">
+            {heading('Plan usage')}
+            {caption('No limit reading yet.')}
+          </Box>
+        )}
+        {s.limits.map(limit)}
+        {balance()}
+        <Box flexDirection="column" rowGap={isTerminal ? 0 : 0.5}>
+          {heading('Cost')}
+          <Box flexDirection="row">
+            {figure(usd(s.costUsd), 'This session')}
+            {figure(usd(life.costUsd), 'All time')}
+          </Box>
+          {caption('Estimate at API rates, not your bill.')}
+        </Box>
+        {tokens()}
+        <Box flexDirection="column" rowGap={isTerminal ? 0 : 1}>
+          <Box flexDirection="row">
+            <Button key="details" plain dimColor onPress={toggle}>
+              {isDetailed ? 'Hide details' : 'Show details'}
+            </Button>
+          </Box>
+          {isDetailed && details()}
+        </Box>
       </Box>
     )
   })

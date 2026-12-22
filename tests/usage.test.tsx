@@ -40,6 +40,8 @@ type Engine = {
   logged: string[]
   /** How many times the mod opened its pane. */
   opened: number
+  /** Whether the pane is on screen. */
+  isShown: boolean
   /** The mod's $.store, which every session shares. */
   store: Values
   /** The mod's $.state, which Claude Code empties at a /clear and a resume. */
@@ -58,6 +60,7 @@ function engine(on: On, { stored, files = {} }: { stored?: Record<string, unknow
     limits: [],
     logged: [],
     opened: 0,
+    isShown: false,
     store: new Values(stored),
     state: new Values(),
     clock: mock.clock(on, { now: NOW }),
@@ -79,6 +82,7 @@ function engine(on: On, { stored, files = {} }: { stored?: Record<string, unknow
     it.opened++
     return { value: { isPlaced: true } }
   })
+  on('ui.panes', () => ({ value: [{ id: 'usage', title: 'Usage', isShown: it.isShown, isFocused: false, isPlaced: true }] }))
   on('ui.log', (_$, e) => {
     it.logged.push(e.text)
     return { value: undefined }
@@ -125,7 +129,7 @@ const measured = (it: Engine, usd: number, limits: SessionRateLimit[] = it.limit
 }
 
 test("a subagent's tokens count, but not as a reply", async ($, on) => {
-  engine(on)
+  engine(on, { stored: { isDetailed: true } })
   await $.session.start(START)
   await $.turn.complete(turn('claude-opus-5-5'))
   await $.turn.complete(turn('claude-haiku-5-5', 'agent-1'))
@@ -133,12 +137,115 @@ test("a subagent's tokens count, but not as a reply", async ($, on) => {
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: '3000' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '1 · 1 all time' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'opus-5-5' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Opus 5.5' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a balance typed in the pane is saved, and a mistyped one is asked for again', async ($, on) => {
+  const it = engine(on)
+  await $.session.start(START)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'edit-balance' })
+  await ui.redraw()
+  expect(await ui.find({ type: 'Text', text: 'Settings → Usage' })).toBeDefined()
+  await ui.input({ key: 'balance', text: '12,78' })
+  await ui.redraw()
+  expect(await ui.find({ type: 'Text', text: 'Type an amount' })).toBeDefined()
+  expect(it.store.get('credits').value).toBeUndefined()
+  await ui.input({ key: 'balance', text: '$12.78' })
+  await ui.redraw()
+  expect(await ui.find({ type: 'Text', text: '$12.78' })).toBeDefined()
+  expect(await ui.find({ type: 'Input' })).toBeUndefined()
+  expect(it.store.get('credits').value.balanceUsd).toBe(12.78)
+  await ui.unmount()
+})
+
+test('a limit says where it is heading, once there is enough of its window to go by', async ($, on) => {
+  const it = engine(on)
+  await $.session.start(START)
+  const reads = async (kind: string, percent: number, hoursLeft: number) => {
+    await $.session.measure(measured(it, 1, [limit(kind, percent, new Date(NOW + hoursLeft * HOUR).toISOString())]))
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    const texts = (await ui.findAll({ type: 'Text', text: /by reset|pace/i })).map(t => t.text)
+    await ui.unmount()
+    return texts.join()
+  }
+  expect(await reads('five_hour', 20, 3)).toBe('~50% by reset')
+  expect(await reads('seven_day', 62, 54)).toBe('~91% by reset')
+  expect(await reads('five_hour', 80, 3)).toBe('At this pace, used up in 30m')
+  expect(await reads('five_hour', 3, 4.8)).toBe('')
+  expect(await reads('five_hour', 100, 3)).toBe('')
+  expect(await reads('spend_limit', 50, 3)).toBe('')
+})
+
+test('while the pane shows, its clocks and figures move on every second', async ($, on) => {
+  const it = engine(on)
+  it.isShown = true
+  it.limits = [limit('five_hour', 40)]
+  await $.session.start(START)
+  const shown = async (text: string) => {
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    const found = await ui.find({ type: 'Text', text })
+    await ui.unmount()
+    return found !== undefined
+  }
+  await it.clock.advance(1000)
+  expect(await shown('Resets in 59m 59s')).toBe(true)
+  it.cost = 3
+  await it.clock.advance(1000)
+  expect(await shown('Resets in 59m 58s')).toBe(true)
+  expect(await shown('$3.00')).toBe(true)
+
+  // Hidden, it rests until the minute.
+  it.isShown = false
+  it.cost = 4
+  await it.clock.advance(5000)
+  expect(await shown('$3.00')).toBe(true)
+  await it.clock.advance(60_000)
+  expect(await shown('$4.00')).toBe(true)
+})
+
+test("a running turn's tokens show step by step, and count once when it ends", async ($, on) => {
+  const usage = turn('claude-opus-5-5').usage
+  on('turn.step', async function* (_$, e) {
+    return { turnId: e.turnId, index: e.index, answer: 'hi', toolUses: [], stopReason: 'end_turn', usage }
+  })
+  engine(on)
+  await $.session.start(START)
+  const tokens = async () => /Tokens: (.*)/.exec((await $.command.run(run(''))).text ?? '')?.[1]
+  const step = async (index: number, agentId?: string) => {
+    for await (const _ of $.turn.step({ turnId: agentId ?? 't1', index, model: 'claude-opus-5-5', messageCount: 1, ...(agentId ? { agentId } : {}) })) {
+    }
+  }
+  await step(0)
+  expect(await tokens()).toBe('1500 this session · 1500 all time')
+  await step(1)
+  await step(0, 'agent-1')
+  expect(await tokens()).toBe('4500 this session · 4500 all time')
+  const whole = turn('claude-opus-5-5')
+  await $.turn.complete({ ...whole, usage: { ...usage, input_tokens: 2000, output_tokens: 1000 } })
+  expect(await tokens()).toBe('4500 this session · 4500 all time')
+  await $.turn.complete(turn('claude-opus-5-5', 'agent-1'))
+  expect(await tokens()).toBe('4500 this session · 4500 all time')
+})
+
+test('cost per reply leaves out what was spent before the mod was there', async ($, on) => {
+  const it = engine(on, { stored: { isDetailed: true } })
+  it.cost = 8
+  await $.session.start(START)
+  await $.command.run(run(''))
+  await $.turn.complete(turn('claude-opus-5-5'))
+  await $.turn.complete(turn('claude-opus-5-5'))
+  await $.session.measure(measured(it, 9))
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: '$0.50' })).toBeDefined()
   await ui.unmount()
 })
 
 test('a finished turn adds its tokens to the session and lifetime totals on every surface', async ($, on) => {
-  engine(on)
+  engine(on, { stored: { isDetailed: true } })
   await $.session.start(START)
   await $.turn.complete(turn('claude-opus-5-5'))
 
@@ -147,24 +254,28 @@ test('a finished turn adds its tokens to the session and lifetime totals on ever
     expect(await ui.find({ type: 'Text', text: 'All time' })).toBeDefined()
     // Text matches by substring: the session total, the all-time total and "1500 tokens" for the last reply.
     expect((await ui.findAll({ type: 'Text', text: '1500' })).length).toBe(3)
-    expect(await ui.find({ type: 'Text', text: 'opus-5-5' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Opus 5.5' })).toBeDefined()
     await ui.unmount()
   }
 })
 
-test('the pane has the sections Claude shows, and says where the credit balance is', async ($, on) => {
-  engine(on)
+test('the pane has its sections, with the details a press away and remembered', async ($, on) => {
+  const it = engine(on)
   await $.session.start(START)
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  for (const text of ['Context window', 'Plan usage', 'Usage credits', 'Cost (est.)', 'Tokens', 'Activity', 'This session', 'Per reply (avg)'])
+  for (const text of ['Context window', 'Plan usage', 'Usage credits', 'Cost', 'Tokens', 'This session', 'All time', 'Estimate at API rates'])
     expect(await ui.find({ type: 'Text', text })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'then run /usage-panel credits 12.78' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Your messages' })).toBeUndefined()
+  await ui.press({ key: 'details' })
+  await ui.redraw()
+  expect(await ui.find({ type: 'Text', text: 'Your messages' })).toBeDefined()
+  expect(it.store.get('isDetailed').value).toBe(true)
   await ui.unmount()
 })
 
 test("all-time cost is the sum of each session's own total, so repeats and reloads never double it", async ($, on) => {
-  const it = engine(on)
+  const it = engine(on, { stored: { isDetailed: true } })
   await $.session.start(START)
   await $.session.measure(measured(it, 2.5, [limit('five_hour', 40)]))
   await $.session.measure(measured(it, 2.5))
@@ -174,14 +285,14 @@ test("all-time cost is the sum of each session's own total, so repeats and reloa
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   // This session, all time and the average per session.
   expect((await ui.findAll({ type: 'Text', text: '$4.00' })).length).toBe(3)
-  expect(await ui.find({ type: 'Text', text: '40% used' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '40%' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '25%' })).toBeDefined()
   await ui.unmount()
   expect((await $.command.run(run(''))).text).toContain('Sessions: 1')
 })
 
 test('a /clear starts the session over and keeps the totals, the balance and the start time', async ($, on) => {
-  const it = engine(on)
+  const it = engine(on, { stored: { isDetailed: true } })
   await $.session.start(START)
   await $.command.run(run('credits 12.78'))
   await $.turn.complete(turn('claude-opus-5-5'))
@@ -192,8 +303,7 @@ test('a /clear starts the session over and keeps the totals, the balance and the
   it.state = new Values()
   it.id = 'session-b'
   it.cost = 0
-  it.startedAt = NOW + HOUR
-  await it.clock.advance(3 * HOUR)
+  it.startedAt = NOW - 2 * HOUR
   await $.session.load({ messages: [] })
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -209,7 +319,7 @@ test('a /clear starts the session over and keeps the totals, the balance and the
 })
 
 test('where only SessionStart tells of a /clear, the balance and totals still come back', async ($, on) => {
-  const it = engine(on)
+  const it = engine(on, { stored: { isDetailed: true } })
   await $.session.start(START)
   await $.command.run(run('credits 12.78'))
   await $.turn.complete(turn('claude-opus-5-5'))
@@ -406,7 +516,8 @@ test('times and large numbers read right at their edges', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: '1.0M' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '1.00B' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '$1,000' })).toBeDefined()
-  expect((await ui.find({ type: 'Text', text: 'Resets' }))?.text).toMatch(/^Resets \d{1,2}[ap]m · in 1h 0m$/)
+  expect((await ui.find({ type: 'Text', text: 'Resets' }))?.text).toMatch(/^Resets in 1h 0m/)
+  expect((await $.command.run(run(''))).text).toMatch(/Resets \d{1,2}[ap]m · in 1h 0m\n/)
   expect(await ui.find({ type: 'Text', text: /NaN|Invalid/ })).toBeUndefined()
   await ui.unmount()
 })
@@ -448,7 +559,7 @@ test('/usage-panel says why where no surface can draw the pane', async ($, on) =
 
   const r = await $.command.run(run(''))
   expect(r.text).toContain('Tokens: 1500 this session')
-  expect(r.text).toContain('Model: opus-5-5')
+  expect(r.text).toContain('Model: Opus 5.5')
   expect(r.text).toContain("The pane can't be shown here (no surface places panes).")
 })
 

@@ -4,12 +4,14 @@ A Claude Code mod that docks a **Usage** pane on the right with live stats for t
 
 ## What it shows
 
-- **Context window**: how full it is, as a bar, with the tokens used and left.
-- **Plan usage**: your current-session (5-hour) and weekly limits, with when each resets.
+- **Context window**: how full it is, and the tokens used.
+- **Plan usage**: your current-session (5-hour) and weekly limits, when each resets, and where each is heading at the pace so far. It warns you when a limit would run out before it resets.
 - **Usage credits**: an estimated balance that counts down while a plan limit is used up, plus your monthly spend limit if you have one.
-- **Cost**: this session, average per reply, all time and average per session. These are Claude Code's own estimates at API rates, not a bill.
+- **Cost**: this session and all time. These are Claude Code's own estimates at API rates, not a bill.
 - **Tokens**: input, output, cache read and cache write, for this session and all time.
-- **Activity**: your messages, Claude's replies, sessions, when this one started, and the model.
+- **Details**, behind a button: the model, when the session started, your messages, Claude's replies, sessions, and the average cost per reply and per session.
+
+It is live: while the pane shows, the figures and countdowns move on every second, and tokens climb during a long reply rather than at its end.
 
 Subagent tokens are counted in the totals but not as replies. `/clear` starts a new session; a resumed session carries on from its own counts.
 
@@ -37,6 +39,8 @@ In the desktop app, where `/plugin` doesn't run: click + next to the prompt box,
 
 To update, run `claude plugin marketplace update claude-usage-panel`, then `claude plugin update usage-panel@claude-usage-panel`, and start a new session. Claude Code doesn't update it by itself unless you turn on auto-update for this marketplace in `/plugin`. To remove it, run `claude plugin uninstall usage-panel@claude-usage-panel`.
 
+If the update says you already have the latest version but this page has a newer one, your copy was installed from this repository's old address. Run `claude plugin marketplace remove claude-usage-panel`, then the install command above.
+
 ## Commands
 
 | Command | What it does |
@@ -47,7 +51,7 @@ To update, run `claude plugin marketplace update claude-usage-panel`, then `clau
 
 The commands work while Claude is busy, and their answers aren't sent to Claude, so checking your usage doesn't add to it.
 
-Claude Code doesn't give mods the credit balance, so you enter it once and the pane counts down from there. Auto-reload top-ups aren't seen, so re-enter the balance after one.
+Claude Code doesn't give mods the credit balance, so you enter it once, with **Add balance** in the pane or the command above, and the pane counts down from there. Auto-reload top-ups aren't seen, so re-enter the balance after one.
 
 ## Your data
 
