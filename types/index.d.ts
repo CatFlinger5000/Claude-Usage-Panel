@@ -42,6 +42,8 @@ export type Lifetime = Tokens & {
   sessionCosts?: Record<string, number>
   /** When per-session cost counting began. */
   costSince?: string
+  /** Whether what the mod saved under its old name is in here. */
+  isMoved?: true
 }
 
 /** The usage-credit balance the person entered, and what has been paid from credits since. */
@@ -56,13 +58,19 @@ export type View = {
   isDetailed: boolean
   /** Whether the field for the credit balance shows, and what was wrong with the last text in it. */
   isEditing: boolean
-  /** Whether there is text in the field that is not saved yet. */
-  isTyping?: boolean
+  /** While the widgets are customized: the figures as they stood when that began. */
+  frozen?: { live: Live; lifetime: Lifetime; now: number }
   problem?: string
 }
 
+/** How one widget is drawn. */
+export type Look = { size?: 'small' | 'medium' | 'large'; shape?: 'bar' | 'ring' }
+
+/** By widget: `context`, `cost`, `tokens`, `code`, or a limit's kind. */
+export type Looks = Record<string, Look>
+
 declare module 'claude-code' {
   interface PluginState {
-    usagedial: { live: Live; lifetime: Lifetime; credits: Credits | null; view: View; beat: number }
+    'usage-dial': { live: Live; lifetime: Lifetime; credits: Credits | null; view: View; looks: Looks; beat: number }
   }
 }

@@ -1,8 +1,12 @@
-<img src=".claude-plugin/icon.svg" width="80" alt="">
+<img src=".claude-plugin/icon.svg" width="72" alt="Usage Dial icon">
 
-# UsageDial
+# Usage Dial
 
 A Claude Code mod that docks a live dial for your Claude usage beside the conversation: how full the context window is, your plan limits, credits, cost, tokens and lines of code, for the session you're in and across every session.
+
+![The Usage Dial pane as it starts, with circles, being customized, and expanded to the full window](assets/pane.png)
+
+*Drawn from the pane's own layout with sample figures.*
 
 ## What it shows
 
@@ -12,11 +16,15 @@ A Claude Code mod that docks a live dial for your Claude usage beside the conver
 - **Cost**: this session and all time. These are Claude Code's own estimates at API rates, not a bill.
 - **Tokens**: input, output, cache read and cache write, for this session and all time.
 - **Lines of code**: what Claude added and removed, by language (JavaScript, Python and about 30 more), for this session and all time.
-- **Details**, behind a button: the model, when the session started, your messages, Claude's replies, sessions, and the average cost per reply and per session.
+- **Details**, behind a button: the model, when the session started, your messages, Claude's replies, sessions, the average cost per reply and per session, and the version of Usage Dial.
+
+**Customize**, at the top of the pane, sets how each widget looks: small, medium or large, and a bar or a circle. Your choices are kept for every session. The terminal can't draw circles, so there it sets the size only.
+
+The pane fits its room: one column beside the conversation, and up to four side by side when you expand it.
 
 It is live: while the pane shows, the figures and countdowns move on every second, and tokens climb during a long reply rather than at its end.
 
-Lines of code are counted from Claude's file edits, from the first session with version 0.4.0 or newer. Files that a shell command writes aren't seen, and Markdown, JSON and other text or data files aren't counted.
+Lines of code are counted from the first session with version 0.4.0 or newer: what Claude's file tools write, and what its shell commands write where Claude Code reports it. That is in the project's git folder, and not in every kind of session. Commands that bring in existing code, such as `git pull` or switching branches, aren't counted, nor are Markdown, JSON and other text or data files.
 
 Claude Code gives mods the session limit and the weekly limit for all models, but not a weekly limit for one model, such as Fable. If it starts to, the pane shows that limit under its own name.
 
@@ -26,57 +34,58 @@ Subagent tokens are counted in the totals but not as replies. `/clear` starts a 
 
 Needs Claude Code 2.1.333 or newer (`claude --version`).
 
-At the prompt of a Claude Code terminal session, including a cloud session:
-
-```
-/plugin install usagedial --marketplace CatFlinger5000/Claude-Usage-Panel
-```
-
-Answer `y` to add the marketplace, then press Enter to pick the user scope. The pane opens straight away, and in every session after that.
-
-It opens by itself only where it fits beside the conversation: in Claude Code's fullscreen layout, in a terminal at least 144 columns wide. Anywhere else, run `/usagedial`. Where there is no room beside the conversation, it shows a short version above the prompt.
-
-From a shell:
-
-```bash
-claude plugin install usagedial --marketplace CatFlinger5000/Claude-Usage-Panel
-```
-
-In the desktop app, where `/plugin` doesn't run: click + next to the prompt box, then Plugins → Add marketplace with `CatFlinger5000/Claude-Usage-Panel`, then Add plugin.
-
-To update, run `claude plugin marketplace update usagedial`, then `claude plugin update usagedial@usagedial`, and start a new session. Claude Code doesn't update it by itself unless you turn on auto-update for this marketplace in `/plugin`. To remove it, run `claude plugin uninstall usagedial@usagedial`.
-
-### If you have Usage Panel
-
-UsageDial was called Usage Panel (`usage-panel`) before version 0.4.0. To move to the new name, remove the old copy:
+**Do you have Usage Panel?** That is what Usage Dial was called before version 0.4.0. Close your other Claude Code sessions and remove the old copy first, or the install below won't find the new name:
 
 ```bash
 claude plugin marketplace remove claude-usage-panel
 ```
 
-Then install UsageDial:
+It warns that saved data goes too. Your totals and balance are kept all the same, and Usage Dial takes them over the first time it runs.
 
-```bash
-claude plugin install usagedial --marketplace CatFlinger5000/Claude-Usage-Panel
+At the prompt of a Claude Code terminal session, including a cloud session:
+
+```
+/plugin install usage-dial --marketplace CatFlinger5000/Claude-Usage-Panel
 ```
 
-Your totals and balance come along the first time it runs. The command is now `/usagedial`.
+Answer `y` to add the marketplace, then press Enter to pick the user scope. The pane opens straight away, and in every session after that.
+
+It opens by itself only where it fits beside the conversation: in Claude Code's fullscreen layout, in a terminal at least 144 columns wide. Anywhere else, run `/usage-dial`. Where there is no room beside the conversation, it shows a short version above the prompt.
+
+From a shell:
+
+```bash
+claude plugin install usage-dial --marketplace CatFlinger5000/Claude-Usage-Panel
+```
+
+In the desktop app, where `/plugin` doesn't run: click + next to the prompt box, then Plugins → Add marketplace with `CatFlinger5000/Claude-Usage-Panel`, then Add plugin.
+
+To update, run `claude plugin marketplace update usage-dial`, then `claude plugin update usage-dial@usage-dial`, and start a new session. Claude Code doesn't update it by itself unless you turn on auto-update for this marketplace in `/plugin`. To remove it, run `claude plugin uninstall usage-dial@usage-dial`.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `/usagedial` | Opens the pane, and prints the main figures as text |
-| `/usagedial credits 12.78` | Sets your usage-credit balance (copy it from Settings → Usage → Current balance) |
-| `/usagedial credits` | Shows the estimated balance left |
+| `/usage-dial` | Opens the pane. Where no pane can be shown, it prints the main figures instead |
+| `/usage-dial credits 12.78` | Sets your usage-credit balance (copy it from Settings → Usage → Current balance) |
+| `/usage-dial credits` | Shows the estimated balance left |
 
 The commands work while Claude is busy, and their answers aren't sent to Claude, so checking your usage doesn't add to it.
 
 Claude Code doesn't give mods the credit balance, so you enter it once and the pane counts down from there. **Add balance** in the pane opens the page that shows it, [Settings → Usage](https://claude.ai/settings/usage); type the figure in the field below the link. Auto-reload top-ups aren't seen, so re-enter the balance after one.
 
+## Troubleshooting
+
+- **The pane doesn't open.** Run `/usage-dial`. If Claude Code doesn't know the command, check that `claude --version` is 2.1.333 or newer and that `claude plugin list` shows usage-dial as enabled, then start a new session.
+- **It says "No limit reading yet" or "Waiting for the first reply".** Claude Code passes those figures on with Claude's replies, so they come with the first one. An API key has no plan limits to show.
+- **The credit balance is off.** It is an estimate. Press **Update balance** and type in the current figure.
+- **The totals on two machines differ.** Each machine keeps its own.
+
+For anything else, [open an issue](https://github.com/CatFlinger5000/Claude-Usage-Panel/issues) with your Usage Dial version, at the end of **Show details**.
+
 ## Your data
 
-Totals, each session's cost and the balance you typed in stay in Claude Code's own plugin storage, on the machine it runs on. A cloud session runs on a machine of its own, so its totals are separate from your computer's. The mod makes no network requests, runs no other programs, and never saves your prompts, Claude's replies or your code: of a file Claude edits, it keeps only the language and the number of lines.
+Totals, each session's cost and counts, how you set the widgets, and the balance you typed in stay in Claude Code's own plugin storage, on the machine it runs on: the files that start with `usage-dial` in `~/.claude/plugins/store`. Uninstalling leaves them there, so delete them if you want the data gone. A cloud session runs on a machine of its own, so its totals are separate from your computer's. The mod makes no network requests, runs no other programs, and never saves your prompts, Claude's replies or your code: of a file Claude edits, it keeps only the language and the number of lines. If you had Usage Panel, it reads that mod's saved totals once, to bring them over.
 
 ## Starting totals
 
@@ -88,6 +97,7 @@ The first time the mod runs, the all-time totals start from `baseline.json`, whi
 hooks/register.tsx    the mod: hooks, slash command and pane
 types/index.d.ts      state types
 tests/usage.test.tsx  tests
+CHANGELOG.md          what changed in each version
 ```
 
 Run it from a clone with `claude --plugin-dir .`, and check a change with:

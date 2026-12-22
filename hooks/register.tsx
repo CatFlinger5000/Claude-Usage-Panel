@@ -1,21 +1,22 @@
 import { atom, read, update } from 'claude-code'
 import type { BuiltinToolResults, EngineInterface, PromptOrigin, Register, RenderChildren, SessionUsage, TurnUsage } from 'claude-code'
 
-import type { Code, Credits, Lifetime, Limit, Lines, Live, SessionCounts, Tokens, View } from '../types'
+import type { Code, Credits, Lifetime, Limit, Lines, Live, Look, Looks, SessionCounts, Tokens, View } from '../types'
 
 const PANE = 'usage'
-const TITLE = 'UsageDial'
+const TITLE = 'Usage Dial'
 
 // Keys in $.store, which every session shares.
 const STORE_KEY = 'lifetime'
 const CREDITS_KEY = 'credits'
 const COUNTS_KEY = 'sessionCounts'
 const DETAILS_KEY = 'isDetailed'
+const LOOKS_KEY = 'looks'
 
 // How many sessions' own counts are kept, for when one is resumed.
 const KEPT_SESSIONS = 100
 
-const USAGE = 'Usage: /usagedial, /usagedial credits, or /usagedial credits <balance> (for example 12.78)'
+const USAGE = 'Usage: /usage-dial, /usage-dial credits, or /usage-dial credits <balance> (for example 12.78)'
 
 const HOUR = 3_600_000
 
@@ -29,7 +30,7 @@ const MAIN = 'main'
 
 const NO_COUNTS: SessionCounts = { ...ZERO, messages: 0, replies: 0, lastTurnTokens: 0, model: '' }
 
-const live = atom({ plugin: 'usagedial', key: 'live' } as const, {
+const live = atom({ plugin: 'usage-dial', key: 'live' } as const, {
   ...NO_COUNTS,
   sessionId: '',
   contextWindow: 0,
@@ -38,7 +39,7 @@ const live = atom({ plugin: 'usagedial', key: 'live' } as const, {
   startedAt: 0,
 } as Live)
 
-const lifetime = atom({ plugin: 'usagedial', key: 'lifetime' } as const, {
+const lifetime = atom({ plugin: 'usage-dial', key: 'lifetime' } as const, {
   ...ZERO,
   messages: 0,
   replies: 0,
@@ -48,14 +49,30 @@ const lifetime = atom({ plugin: 'usagedial', key: 'lifetime' } as const, {
 } as Lifetime)
 
 // Claude Code does not give mods the credit balance, so the person enters it once
-// (/usagedial credits 12.78) and the pane counts down from it.
-const credits = atom({ plugin: 'usagedial', key: 'credits' } as const, null as Credits | null)
+// (/usage-dial credits 12.78) and the pane counts down from it.
+const credits = atom({ plugin: 'usage-dial', key: 'credits' } as const, null as Credits | null)
 
 // What the person has opened in the pane: the details, and the field for the balance.
-const view = atom({ plugin: 'usagedial', key: 'view' } as const, { isDetailed: false, isEditing: false } as View)
+const view = atom({ plugin: 'usage-dial', key: 'view' } as const, { isDetailed: false, isEditing: false } as View)
 
 // The time the pane was last asked to move its clocks on; it reads this to be drawn again.
-const beat = atom({ plugin: 'usagedial', key: 'beat' } as const, 0)
+const beat = atom({ plugin: 'usage-dial', key: 'beat' } as const, 0)
+
+// How the person set each widget to look, by its id; one not in here looks as it does at first.
+const looks = atom({ plugin: 'usage-dial', key: 'looks' } as const, {} as Looks)
+
+const SIZES = ['small', 'medium', 'large'] as const
+const BAR_HEIGHT = { small: 0.2, medium: 0.3, large: 0.8 }
+const RING_WIDTH = { small: 36, medium: 56, large: 104 }
+const PIE_WIDTH = { small: 56, medium: 88, large: 136 }
+
+function lookOf(all: Looks | undefined, id: string): Required<Look> {
+  const { size, shape } = all?.[id] ?? {}
+  return {
+    size: size && SIZES.includes(size) ? size : 'medium',
+    shape: shape === 'bar' || shape === 'ring' ? shape : id === 'context' ? 'ring' : 'bar',
+  }
+}
 
 const total = (t: Tokens) => t.input + t.output + t.cacheRead + t.cacheWrite
 
@@ -133,6 +150,26 @@ function plusCode(to: Code = {}, add: Code = {}): Code {
   return sum
 }
 
+// Commands that put code there that was written before.
+const MOVES_CODE = /\bgit(\s+-\S+(\s+[^\s-]\S*)?)*\s+(checkout|switch|pull|merge|rebase|reset|restore|stash|revert|cherry-pick|am|apply|clone|worktree|clean)\b/
+
+// What one shell command wrote, by language, where Claude Code tells: it compares the
+// project's git folder before and after, in the sessions that have that.
+function writtenByShell(command: string, result: unknown): Code {
+  const diff = (result as Partial<BuiltinToolResults['Bash']> | undefined)?.bashEditDiff
+  if (!diff || diff.unavailable || diff.skipped || MOVES_CODE.test(command)) return {}
+  // The totals cover every file, but do not always come; the hunks always do, of fewer files.
+  const lines = new Map((diff.files ?? []).map(file => [file.filePath, inPatch(file.hunks)]))
+  diff.changedFiles?.forEach((path, i) => {
+    const total = diff.changedLines?.[i]
+    if (total) lines.set(path, total)
+  })
+  return [...lines].reduce<Code>((code, [path, { added, removed }]) => {
+    const language = languageOf(path)
+    return language ? plusCode(code, { [language]: { added, removed } }) : code
+  }, {})
+}
+
 // What one call of a file tool wrote; undefined where nothing was written or it is no code.
 function writtenBy(tool: string, result: unknown): (Lines & { language: string }) | undefined {
   if (tool === 'NotebookEdit') {
@@ -146,7 +183,9 @@ function writtenBy(tool: string, result: unknown): (Lines & { language: string }
   if (r.staged || !language) return undefined
   if ('type' in r && r.type === 'create') return { language, added: linesIn(r.content).length, removed: 0 }
   // A file too large to compare in time comes with an empty patch.
-  if ('type' in r && r.structuredPatch.length === 0) return { language, ...changedLines(r.originalFile ?? r.content, r.content) }
+  if (r.structuredPatch.length === 0) {
+    return { language, ...('type' in r ? changedLines(r.originalFile ?? r.content, r.content) : changedLines(r.oldString, r.newString)) }
+  }
   return { language, ...inPatch(r.structuredPatch) }
 }
 
@@ -186,18 +225,18 @@ function usd(n: number): string {
 
 // A bar as each surface draws one: a full row in the terminal, in the colors of Claude's own
 // usage bar there; a thin line in an app, in the theme colors every surface has.
-function barStyle(percent: number, isTerminal: boolean) {
+function barStyle(percent: number, isTerminal: boolean, size: keyof typeof BAR_HEIGHT = 'medium') {
   const calm = isTerminal ? 'rate_limit_fill' : 'suggestion'
   return {
-    height: isTerminal ? 1 : 0.3,
+    height: isTerminal ? (size === 'large' ? 2 : 1) : BAR_HEIGHT[size],
     track: isTerminal ? 'rate_limit_empty' : 'promptBorder',
     fill: percent >= 90 ? 'error' : percent >= 75 ? 'warning' : calm,
   }
 }
 
-// How full the context window is, as the ring an app draws. A drawing cannot follow the
+// How full something is, as the ring an app draws. A drawing cannot follow the
 // app's theme, so its colors are ones that read on a light and a dark background alike.
-function ringSvg(percent: number): string {
+function ringSvg(percent: number, isStill: boolean): string {
   const r = 26
   const around = 2 * Math.PI * r
   const filled = (Math.max(0, Math.min(100, percent)) / 100) * around
@@ -209,8 +248,25 @@ function ringSvg(percent: number): string {
   return (
     '<svg xmlns="http://www.w3.org/2000/svg" width="56" height="56" viewBox="0 0 64 64">' +
     `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${from}"/><stop offset="1" stop-color="${to}"/></linearGradient></defs>` +
-    `<style>.arc{animation:fill .7s ease-out}@keyframes fill{from{stroke-dasharray:0 ${around.toFixed(1)}}}@media (prefers-reduced-motion:reduce){.arc{animation:none}}</style>` +
+    (isStill ? '' : `<style>.arc{animation:fill .7s ease-out}@keyframes fill{from{stroke-dasharray:0 ${around.toFixed(1)}}}@media (prefers-reduced-motion:reduce){.arc{animation:none}}</style>`) +
     `<circle cx="32" cy="32" r="${r}" fill="none" stroke="#808080" stroke-opacity=".28" stroke-width="7"/>${arc}</svg>`
+  )
+}
+
+// What makes up a figure, as a ring in the table's colors. The parts are whole percents.
+function pieSvg(parts: { color: string; percent: number }[]): string {
+  const r = 24
+  const around = 2 * Math.PI * r
+  let from = 0
+  const arcs = parts.map(({ color, percent }) => {
+    const length = (percent / 100) * around
+    const arc = `<circle cx="32" cy="32" r="${r}" fill="none" stroke="${color}" stroke-width="14" stroke-dasharray="${length.toFixed(2)} ${(around - length).toFixed(2)}" stroke-dashoffset="${(-from).toFixed(2)}" transform="rotate(-90 32 32)"/>`
+    from += length
+    return percent > 0 ? arc : ''
+  })
+  return (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="88" height="88" viewBox="0 0 64 64">' +
+    `<circle cx="32" cy="32" r="${r}" fill="none" stroke="#808080" stroke-opacity=".28" stroke-width="14"/>${arcs.join('')}</svg>`
   )
 }
 
@@ -278,7 +334,7 @@ function pace(l: Limit, now: number): { text: string; isShort: boolean } | undef
   return { text: `at this pace, used up in ${duration(((100 - l.percentUsed) / l.percentUsed) * gone)}`, isShort: true }
 }
 
-// "claude-opus-5-6" as Claude's own model picker writes it.
+// "claude-opus-5-5" as Claude's own model picker writes it.
 function modelName(id: string): string {
   const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(?:\[.*\])?$/.exec(id)
   if (!m) return id.replace(/^claude-/, '')
@@ -355,7 +411,7 @@ async function quietly($: EngineInterface, work: () => Promise<unknown>) {
     await work()
   } catch (error) {
     try {
-      $.ui.log(`usagedial: ${error instanceof Error ? error.message : String(error)}`)
+      $.ui.log(`usage-dial: ${error instanceof Error ? error.message : String(error)}`)
     } catch {}
   }
 }
@@ -376,29 +432,63 @@ async function change<T>($: EngineInterface, key: string, next: (old: T | undefi
 }
 
 // Until 0.4.0 the mod was called usage-panel, and Claude Code keeps what a mod stores under
-// its name. The first run under the new one takes over what the old one had saved.
+// its name. What the old one saved is taken over once: the totals are marked when they are
+// in, so that a try that fails is made again at the next start, on top of what was counted
+// since.
 async function bringOver($: EngineInterface) {
-  if ((await $.store.get(STORE_KEY)) !== undefined) return
-  const home = (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE'))
-  const folder = `${(await $.env.get('CLAUDE_CONFIG_DIR')) ?? `${home}/.claude`}/plugins/store`
-  let old: Record<string, unknown> | undefined
-  try {
-    // The new name at the old address holds the newer figures, where there are both.
-    const files = (await $.fs.list(folder)).map(f => f.name).filter(name => /^(usage-panel|usagedial)_claude-usage-panel-\w+\.json$/.test(name))
-    for (const name of files.sort().reverse()) {
-      const saved = JSON.parse(await $.fs.read(`${folder}/${name}`)) as Record<string, unknown>
-      if (typeof (saved[STORE_KEY] as Lifetime | undefined)?.costUsd !== 'number') continue
-      old = saved
-      break
-    }
-  } catch {
-    return
-  }
+  const mine = (await $.store.get(STORE_KEY)) as Lifetime | undefined
+  if (mine?.isMoved) return
+  const old = await oldStore($, mine)
   if (!old) return
-  // The totals last: until they are in, the next start tries again.
-  for (const key of [CREDITS_KEY, COUNTS_KEY, DETAILS_KEY, STORE_KEY]) {
+  for (const key of [CREDITS_KEY, COUNTS_KEY, DETAILS_KEY, LOOKS_KEY]) {
     const kept = old[key]
     if (kept !== undefined) await change<unknown>($, key, mine => mine ?? kept)
+  }
+  await change<Lifetime>($, STORE_KEY, mine => (mine?.isMoved ? mine : plusLifetime(old[STORE_KEY] as Lifetime, mine)))
+}
+
+// What the mod saved under its old name, or under this one while it was installed from the
+// marketplace's old name, which is the newer where there are both.
+async function oldStore($: EngineInterface, mine: Lifetime | undefined): Promise<Record<string, unknown> | undefined> {
+  // Windows can have a HOME too, that is not where Claude Code keeps its folder.
+  const homes = [await $.env.get('USERPROFILE'), await $.env.get('HOME')].filter(Boolean).map(home => `${home}/.claude`)
+  const set = await $.env.get('CLAUDE_CONFIG_DIR')
+  for (const folder of set ? [set] : homes) {
+    const store = `${folder}/plugins/store`
+    let names: string[] = []
+    try {
+      names = (await $.fs.list(store)).map(file => file.name).filter(name => /^(usage-panel|usage-dial)_claude-usage-panel-\w+\.json$/.test(name))
+    } catch {}
+    for (const isNew of [true, false]) {
+      for (const name of names.filter(name => name.startsWith('usage-dial') === isNew)) {
+        try {
+          const saved = JSON.parse(await $.fs.read(`${store}/${name}`)) as Record<string, unknown>
+          const totals = saved[STORE_KEY] as Lifetime | undefined
+          // One that began at the same moment is this copy's own.
+          if (typeof totals?.costUsd === 'number' && totals.since !== mine?.since) return saved
+        } catch {}
+      }
+    }
+  }
+  return undefined
+}
+
+// The old totals with what was counted since, if anything was.
+function plusLifetime(old: Lifetime, mine: Lifetime | undefined): Lifetime {
+  if (!mine) return { ...old, isMoved: true }
+  const sessionCosts = { ...old.sessionCosts }
+  for (const [id, cost] of Object.entries(mine.sessionCosts ?? {})) sessionCosts[id] = Math.max(cost, sessionCosts[id] ?? 0)
+  const inBoth = Object.keys(mine.sessionCosts ?? {}).filter(id => old.sessionCosts?.[id] !== undefined).length
+  return {
+    ...plusTokens(old, mine),
+    code: plusCode(old.code, mine.code),
+    messages: old.messages + mine.messages,
+    replies: old.replies + mine.replies,
+    sessions: old.sessions + mine.sessions - inBoth,
+    sessionCosts,
+    costUsd: Object.values(sessionCosts).reduce((a, b) => a + b, 0),
+    costSince: old.costSince ?? mine.costSince,
+    isMoved: true,
   }
 }
 
@@ -495,6 +585,8 @@ async function openSession($: EngineInterface) {
   const costUsd = usage.cost?.usd ?? 0
   const isDetailed = (await $.store.get(DETAILS_KEY)) === true
   await update($, view, v => ({ ...v, isDetailed }))
+  const saved = (await $.store.get(LOOKS_KEY)) as Looks | undefined
+  await update($, looks, () => saved ?? {})
   await quietly($, () => recordCost($, id, costUsd, limits))
   // Last, since it is what tells `sync` that everything else is in.
   await update($, live, (l): Live => ({
@@ -514,13 +606,17 @@ async function openSession($: EngineInterface) {
 
 // Claude Code empties $.state at a /clear or a resume and starts no new session.start,
 // so every event first checks that the figures are for the session it belongs to.
-async function sync($: EngineInterface) {
-  if ((await read($, live)).sessionId !== (await $.session.id())) await openSession($)
+// Answers whether they were not, and it has just read them anew.
+async function sync($: EngineInterface): Promise<boolean> {
+  if ((await read($, live)).sessionId === (await $.session.id())) return false
+  await openSession($)
+  return true
 }
 
 // Takes in the engine's own figures: the context, the limits and the cost.
 async function measure($: EngineInterface, usage: Pick<SessionUsage, 'context' | 'rateLimits' | 'cost'>) {
-  await sync($)
+  // The figures at hand may be the ones of the session before.
+  if (await sync($)) return
   const limits = toLimits(usage.rateLimits)
   const figures = {
     contextTokens: usage.context.tokens,
@@ -535,16 +631,26 @@ async function measure($: EngineInterface, usage: Pick<SessionUsage, 'context' |
   if (usage.cost) await recordCost($, old.sessionId, costUsd, limits)
 }
 
+// When a key was last typed in the field for the balance, and when the widgets were last
+// customized.
+let typedAt = -Infinity
+let customizedAt = -Infinity
+
 // Once a second while someone can see the pane, and once a minute to be safe where a
-// surface does not say that it shows it. A balance being typed is left in peace.
+// surface does not say that it shows it. A balance being typed is left in peace, until a
+// while after the last key.
 async function tick($: EngineInterface, isMinute: boolean) {
   const isSeen = isMinute || (await $.ui.panes()).some(pane => pane.id === PANE && pane.isShown)
-  const { isEditing, isTyping } = await read($, view)
-  if (!isSeen || (!isMinute && (isEditing || isTyping))) return
+  const at = await $.clock.now()
+  // Customizing that was left open ends by itself, as the figures stand still meanwhile.
+  if ((await read($, view)).frozen && at - customizedAt > 120_000) await update($, view, v => ({ ...v, frozen: undefined }))
+  if (!isSeen || at - typedAt < 10_000) return
   await measure($, await $.session.usage())
   const now = await $.clock.now()
   await update($, beat, () => now)
 }
+
+let versionText = ''
 
 async function version($: EngineInterface): Promise<string> {
   try {
@@ -562,7 +668,7 @@ function codeText(code: Code = {}): string {
   return `+${short(added)} −${short(removed)} (${names.map(([name, n]) => `${name} ${short(n.added)}`).join(', ')})`
 }
 
-// The pane's main figures as plain lines, for /usagedial where no pane can be drawn.
+// The pane's main figures as plain lines, for /usage-dial where no pane can be drawn.
 async function summary($: EngineInterface): Promise<string> {
   const kept = await read($, live)
   const s = soFar(kept, kept)
@@ -593,6 +699,8 @@ async function setBalance($: EngineInterface, text: string): Promise<boolean> {
   const next: Credits = { balanceUsd, setAt: new Date(await $.clock.now()).toISOString(), spentUsd: 0 }
   await $.store.set(CREDITS_KEY, next)
   await update($, credits, () => next)
+  await update($, view, v => ({ ...v, isEditing: false, problem: undefined }))
+  typedAt = -Infinity
   return true
 }
 
@@ -602,7 +710,7 @@ export const register: Register = on => {
 
     await quietly($, () =>
       $.command.register({
-        name: 'usagedial',
+        name: 'usage-dial',
         description: 'Open the usage stats pane, or set your usage-credit balance',
         argumentHint: '[credits <balance>]',
         // Runs while Claude is working too, instead of waiting for the turn to end.
@@ -610,6 +718,7 @@ export const register: Register = on => {
       }),
     )
     await quietly($, () => openSession($))
+    versionText = await version($)
     let ticks = 0
     await quietly($, async () => $.clock.every(1000, () => void quietly($, () => tick($, ++ticks % 60 === 0))))
 
@@ -618,7 +727,7 @@ export const register: Register = on => {
 
   // Opens the pane by itself only where it docks beside the conversation. Elsewhere (a
   // terminal without the fullscreen layout, tmux by default) it would take rows from the
-  // prompt at every start, so there it waits for /usagedial. The site above the prompt is
+  // prompt at every start, so there it waits for /usage-dial. The site above the prompt is
   // always drawn, and is where the layout is told; nothing of ours is drawn in it. A remote
   // surface may not say, and is left to place the pane as it can.
   let isOffered = false
@@ -659,7 +768,7 @@ export const register: Register = on => {
   })
 
   // Every answer is for the person alone: reading the usage should not add to it.
-  on('command.run', { command: 'usagedial' }, async ($, e) => {
+  on('command.run', { command: 'usage-dial' }, async ($, e) => {
     const answer = (text: string) => ({ text, isTextDisplayOnly: true as const })
     const args = e.args.trim()
     const balance = /^credits\s+(.+)$/i.exec(args)?.[1]
@@ -675,7 +784,7 @@ export const register: Register = on => {
         return answer(
           c
             ? `About ${usd(creditsLeft(c))} left (${usd(c.balanceUsd)} entered ${c.setAt.slice(0, 10)}, ${usd(c.spentUsd)} spent since).`
-            : 'No balance set. Copy it from Settings → Usage → Current balance: /usagedial credits 12.78',
+            : 'No balance set. Copy it from Settings → Usage → Current balance: /usage-dial credits 12.78',
         )
       }
     } catch (error) {
@@ -683,17 +792,18 @@ export const register: Register = on => {
     }
     if (args !== '') return answer(USAGE)
 
-    let note = 'Pane opened.'
+    let note: string
     try {
       const opened = await $.ui.open({ id: PANE, title: TITLE })
-      if (!opened.isPlaced) note = `The pane can't be shown here (${opened.reason}).`
+      // The pane is the answer; the chat stays as it was.
+      if (opened.isPlaced) return {}
+      note = `The pane can't be shown here (${opened.reason}).`
     } catch (error) {
       note = `The pane could not be opened (${error instanceof Error ? error.message : String(error)}).`
     }
 
-    // The figures always come as text too: a cloud session's page can count the pane as
-    // placed and still not show it, and a -p run draws no panes at all.
-    return answer(`${await summary($)}\n\n${note} (UsageDial ${await version($)})`)
+    // Without a pane the figures come as text: a -p run, for one, draws none.
+    return answer(`${await summary($)}\n\n${note} (Usage Dial ${await version($)})`)
   })
 
   on('prompt.submit', async ($, e, next) => {
@@ -708,16 +818,29 @@ export const register: Register = on => {
     return result
   })
 
-  // The lines Claude, or an agent of its, writes with its file tools. What a shell command
-  // writes comes with no count, and is not in it.
-  on('tool.call', { tool: ['Edit', 'Write', 'NotebookEdit'] }, async ($, e, next) => {
+  // The lines Claude, or an agent of its, writes, with its file tools or with a command.
+  let lastShared = ''
+  on('tool.call', { tool: ['Edit', 'Write', 'NotebookEdit', 'Bash'] }, async ($, e, next) => {
     const ran = await next(e)
-    await quietly($, async () => {
-      if (ran.deny !== undefined || ran.isError) return
-      const written = writtenBy(e.tool, ran.result)
-      if (!written || written.added + written.removed === 0) return
+    // Not waited for: Claude's work goes on while the store is written.
+    void quietly($, async () => {
+      if (ran.deny !== undefined) return
+      let code: Code
+      if (e.tool === 'Bash') {
+        // Commands that ran side by side can share one comparison, and each bring it along.
+        const { bashEditDiff: diff } = (ran.result ?? {}) as Partial<BuiltinToolResults['Bash']>
+        const shared = diff?.shared ? JSON.stringify([diff.files, diff.changedFiles, diff.changedLines]) : ''
+        if (shared !== '' && shared === lastShared) return
+        lastShared = shared
+        code = writtenByShell(e.command, ran.result)
+      } else {
+        const written = ran.isError ? undefined : writtenBy(e.tool, ran.result)
+        code = written ? { [written.language]: { added: written.added, removed: written.removed } } : {}
+      }
+      const { added, removed } = linesOf(code)
+      if (added + removed === 0) return
       await sync($)
-      await count($, { code: { [written.language]: { added: written.added, removed: written.removed } } })
+      await count($, { code })
     })
 
     return ran
@@ -769,13 +892,16 @@ export const register: Register = on => {
     const { Box, Text, Button, Input, Link } = $.ui.resolve(e)
     const Svg = e.surface === 'terminal' ? undefined : $.ui.resolve(e).Svg
     const isTerminal = e.surface === 'terminal'
-    const kept = await read($, live)
+    // While the widgets are customized the figures stand still, so that nothing is drawn
+    // anew but what a press changes.
+    const { isDetailed, isEditing, frozen, problem } = await read($, view)
+    const kept = frozen?.live ?? (await read($, live))
     const s = soFar(kept, kept)
-    const life = soFar(await read($, lifetime), kept)
-    await read($, beat)
+    const life = soFar(frozen?.lifetime ?? (await read($, lifetime)), kept)
+    if (!frozen) await read($, beat)
     const wallet = await read($, credits)
-    const { isDetailed, isEditing, problem } = await read($, view)
-    const now = await $.clock.now()
+    const set = await read($, looks)
+    const now = frozen?.now ?? (await $.clock.now())
 
     const row = (label: string, value: string) => (
       <Box flexDirection="row" justifyContent="space-between" gap={1}>
@@ -794,9 +920,9 @@ export const register: Register = on => {
         {text}
       </Text>
     )
-    const bar = (percent: number) => {
+    const bar = (percent: number, size?: Required<Look>['size']) => {
       const filled = Math.round(Math.max(0, Math.min(100, percent)))
-      const { height, track, fill } = barStyle(percent, isTerminal)
+      const { height, track, fill } = barStyle(percent, isTerminal, size)
       return (
         <Box flexGrow={1} height={height} backgroundColor={track}>
           {filled > 0 && <Box width={`${filled}%`} height={height} backgroundColor={fill} />}
@@ -808,7 +934,7 @@ export const register: Register = on => {
     )
 
     // Above the prompt, and as the desktop app's small widget, there is room for a few
-    // rows: what is worth a glance, with the rest in /usagedial's text.
+    // rows: what is worth a glance, with the rest in /usage-dial's text.
     if (e.props.placement === 'inline' || e.props.placement === 'widget') {
       const glance = (name: string, percent: number, label: string) => (
         <Box flexDirection="row" alignItems="center" gap={1} key={name}>
@@ -834,57 +960,116 @@ export const register: Register = on => {
       )
     }
 
+    // A press changes what is drawn at once, then what is saved for the next session.
+    const restyle = async (next: (old: Looks) => Looks) => {
+      customizedAt = await $.clock.now()
+      await update($, looks, next)
+      await quietly($, () => change<Looks>($, LOOKS_KEY, old => next(old ?? {})))
+    }
+    const resize = (id: string, sizes: readonly Required<Look>['size'][], by: 1 | -1) =>
+      restyle(old => {
+        const look = lookOf(old, id)
+        const at = Math.max(0, Math.min(sizes.length - 1, sizes.indexOf(look.size) + by))
+        return { ...old, [id]: { ...look, size: sizes[at]! } }
+      })
+    const reshape = (id: string) =>
+      restyle(old => {
+        const look = lookOf(old, id)
+        return { ...old, [id]: { ...look, shape: look.shape === 'ring' ? 'bar' : 'ring' } }
+      })
+
+    const customize = async (isOn: boolean) => {
+      customizedAt = await $.clock.now()
+      const still = isOn ? { live: await read($, live), lifetime: await read($, lifetime), now: customizedAt } : undefined
+      await update($, view, v => ({ ...v, frozen: still }))
+    }
+    // The controls of all widgets, in one place above them, where no change moves them.
+    const controls = (id: string, name: string, { sizes = SIZES as readonly Required<Look>['size'][], hasShape = true } = {}) => {
+      const { size, shape } = lookOf(set, id)
+      return (
+        <Box flexDirection="row" alignItems="center" gap={1} width={34} flexShrink={1} key={`look-${id}`}>
+          <Box width={8} flexShrink={0}>
+            <Text wrap="truncate">{name}</Text>
+          </Box>
+          <Button key={`smaller-${id}`} label="Smaller" dimColor={size === sizes[0]} onPress={() => resize(id, sizes, -1)}>
+            −
+          </Button>
+          <Button key={`larger-${id}`} label="Larger" dimColor={size === sizes[sizes.length - 1]} onPress={() => resize(id, sizes, 1)}>
+            +
+          </Button>
+          {Svg && hasShape && (
+            <Button key={`shape-${id}`} onPress={() => reshape(id)}>
+              {shape === 'ring' ? 'Bar' : 'Circle'}
+            </Button>
+          )}
+          {!Svg && caption(size)}
+        </Box>
+      )
+    }
+
+    // How full something is: a bar under its name, or a ring beside it. Small leaves out
+    // the captions, but not a warning.
+    const gauge = (id: string, title: string, percent: number, { alt = title, notes = [], warning }: { alt?: string; notes?: string[]; warning?: string } = {}) => {
+      const { size, shape } = lookOf(set, id)
+      const value = `${percent}%`
+      const shown = size === 'small' ? [] : notes.filter(Boolean)
+      if (Svg && shape === 'ring') {
+        const width = RING_WIDTH[size]
+        return (
+          <Box flexDirection="row" alignItems="center" gap={2} key={id}>
+            <Svg source={ringSvg(percent, frozen !== undefined)} alt={`${alt} ${value} used`} width={width} height={width} />
+            <Box flexDirection="column" flexGrow={1} flexShrink={1}>
+              {size === 'small' ? heading(title, value) : <Text weight="semibold">{title}</Text>}
+              {size !== 'small' && (
+                <Text size="title" weight="semibold" tabular>
+                  {value}
+                </Text>
+              )}
+              {warning && caption(warning, 'warning')}
+              {shown.map(note => caption(note))}
+            </Box>
+          </Box>
+        )
+      }
+      return (
+        <Box flexDirection="column" rowGap={isTerminal ? 0 : 0.5} key={id}>
+          {heading(title, value)}
+          {bar(percent, size)}
+          {warning && caption(warning, 'warning')}
+          {shown.length > 0 && (
+            <Box flexDirection="row" justifyContent="space-between" gap={1}>
+              {shown.map(note => caption(note))}
+            </Box>
+          )}
+        </Box>
+      )
+    }
+
     const context = () => {
       if (s.contextPercent === undefined) {
         return (
-          <Box flexDirection="column">
+          <Box flexDirection="column" key="context">
             {heading('Context window')}
             {caption('Waiting for the first reply.')}
           </Box>
         )
       }
-      const left = `${short(Math.max(0, s.contextWindow - (s.contextTokens ?? 0)))} left`
       const used = `${short(s.contextTokens ?? 0)} of ${short(s.contextWindow)} tokens`
-      if (!Svg) {
-        return (
-          <Box flexDirection="column">
-            {heading('Context window', `${s.contextPercent}%`)}
-            {bar(s.contextPercent)}
-            {caption(`${used} · ${left}`)}
-          </Box>
-        )
-      }
-      return (
-        <Box flexDirection="row" alignItems="center" gap={2}>
-          <Svg source={ringSvg(s.contextPercent)} alt={`Context window ${s.contextPercent}% full`} width={56} height={56} />
-          <Box flexDirection="column">
-            <Text weight="semibold">Context window</Text>
-            <Text size="title" weight="semibold" tabular>{`${s.contextPercent}%`}</Text>
-            {caption(used)}
-          </Box>
-        </Box>
-      )
+      const left = `${short(Math.max(0, s.contextWindow - (s.contextTokens ?? 0)))} left`
+      return gauge('context', 'Context window', s.contextPercent, { notes: [isTerminal ? `${used} · ${left}` : used] })
     }
 
     const limit = (l: Limit) => {
       const going = pace(l, now)
-      const reset = l.resetsAt ? shortReset(l.resetsAt, now) : ''
-      return (
-        <Box flexDirection="column" key={l.kind} rowGap={isTerminal ? 0 : 0.5}>
-          {heading(limitTitle(l.kind), `${l.percentUsed}%`)}
-          {bar(l.percentUsed)}
-          {going?.isShort && caption(going.text.replace(/^./, c => c.toUpperCase()), 'warning')}
-          <Box flexDirection="row" justifyContent="space-between" gap={1}>
-            {caption(reset)}
-            {going && !going.isShort && caption(going.text)}
-          </Box>
-        </Box>
-      )
+      return gauge(l.kind, limitTitle(l.kind), l.percentUsed, {
+        notes: [l.resetsAt ? shortReset(l.resetsAt, now) : '', going && !going.isShort ? going.text : ''],
+        warning: going?.isShort ? going.text.replace(/^./, c => c.toUpperCase()) : undefined,
+      })
     }
 
-    const edit = (isOpen: boolean) => update($, view, v => ({ ...v, isEditing: isOpen, isTyping: false, problem: undefined }))
+    const edit = (isOpen: boolean) => update($, view, v => ({ ...v, isEditing: isOpen, problem: undefined }))
     const type = async (text: string) => {
-      if (((await read($, view)).isTyping ?? false) !== (text !== '')) await update($, view, v => ({ ...v, isTyping: text !== '' }))
+      typedAt = text === '' ? -Infinity : await $.clock.now()
     }
     const save = async (text: string) => {
       let wrong: string | undefined
@@ -893,7 +1078,7 @@ export const register: Register = on => {
       } catch (error) {
         wrong = `Not saved: ${error instanceof Error ? error.message : String(error)}`
       }
-      await update($, view, v => ({ ...v, isEditing: wrong !== undefined && v.isEditing, isTyping: wrong !== undefined, problem: wrong }))
+      if (wrong) await update($, view, v => ({ ...v, problem: wrong }))
     }
     // The link opens Claude's own page with the figure; the field to type it in waits beneath.
     const field = (link: string) => (
@@ -906,7 +1091,7 @@ export const register: Register = on => {
       </Box>
     )
     const balance = () => (
-      <Box flexDirection="column" rowGap={isTerminal ? 0 : 0.5}>
+      <Box flexDirection="column" rowGap={isTerminal ? 0 : 0.5} key="credits">
         {heading('Usage credits', wallet ? usd(creditsLeft(wallet)) : undefined)}
         {!wallet && field('Add balance ↗')}
         {wallet && caption(`Estimate · ${usd(wallet.spentUsd)} spent since ${day(wallet.setAt).replace(/,.*/, '')}`)}
@@ -931,14 +1116,17 @@ export const register: Register = on => {
     )
 
     // What makes up a figure: a bar in colors, and a table whose dots are the bar's key.
-    type Row = { label: string; color: string; session: number; all: number }
+    // `ink` is the color in a drawing, which cannot use the theme's.
+    type Row = { label: string; color: string; ink?: string; session: number; all: number }
     const cell = (value: RenderChildren) => (
       <Box width={isTerminal ? 10 : 7} flexShrink={0} justifyContent="flex-end">
         {value}
       </Box>
     )
-    const breakdown = (title: string, rows: Row[], sums: Omit<Row, 'color'>[]) => {
-      const { height, track } = barStyle(0, isTerminal)
+    const breakdown = (id: string, title: string, rows: Row[], sums: Omit<Row, 'color'>[]) => {
+      const { size, shape } = lookOf(set, id)
+      const isPie = Svg !== undefined && shape === 'ring'
+      const { height, track } = barStyle(0, isTerminal, size)
       const widths = shares(rows.map(r => (rows.some(one => one.session > 0) ? r.session : r.all)))
       return (
         <Box flexDirection="column">
@@ -949,13 +1137,24 @@ export const register: Register = on => {
               {cell(caption('All time'))}
             </Box>
           </Box>
-          <Box flexDirection="row" height={height} backgroundColor={track} marginY={isTerminal ? 0 : 0.5}>
-            {rows.map((r, i) => widths[i]! > 0 && <Box key={r.label} width={`${widths[i]}%`} height={height} backgroundColor={r.color} />)}
-          </Box>
-          {rows.map(r => (
+          {Svg && isPie ? (
+            <Box flexDirection="row" justifyContent="center" marginY={1}>
+              <Svg
+                source={pieSvg(rows.map((r, i) => ({ color: r.ink ?? r.color, percent: widths[i]! })))}
+                alt={`${title}: ${rows.map((r, i) => `${r.label} ${widths[i]}%`).join(', ')}`}
+                width={PIE_WIDTH[size]}
+                height={PIE_WIDTH[size]}
+              />
+            </Box>
+          ) : (
+            <Box flexDirection="row" height={height} backgroundColor={track} marginY={isTerminal ? 0 : 0.5}>
+              {rows.map((r, i) => widths[i]! > 0 && <Box key={r.label} width={`${widths[i]}%`} height={height} backgroundColor={r.color} />)}
+            </Box>
+          )}
+          {(size === 'small' ? [] : rows).map(r => (
             <Box flexDirection="row" justifyContent="space-between" key={`${r.label}-row`}>
               <Box flexDirection="row" gap={1}>
-                <Text color={r.color}>●</Text>
+                <Text color={isPie ? (r.ink ?? r.color) : r.color}>●</Text>
                 <Text dimColor wrap="truncate">
                   {r.label}
                 </Text>
@@ -986,12 +1185,13 @@ export const register: Register = on => {
 
     const tokens = () =>
       breakdown(
+        'tokens',
         'Tokens',
         [
-          { label: 'Input', color: 'success', session: s.input, all: life.input },
-          { label: 'Output', color: 'claude', session: s.output, all: life.output },
-          { label: 'Cache read', color: 'suggestion', session: s.cacheRead, all: life.cacheRead },
-          { label: 'Cache write', color: 'merged', session: s.cacheWrite, all: life.cacheWrite },
+          { label: 'Input', color: 'success', ink: '#4fa866', session: s.input, all: life.input },
+          { label: 'Output', color: 'claude', ink: '#d1704c', session: s.output, all: life.output },
+          { label: 'Cache read', color: 'suggestion', ink: '#4a8fe0', session: s.cacheRead, all: life.cacheRead },
+          { label: 'Cache write', color: 'merged', ink: '#9270dc', session: s.cacheWrite, all: life.cacheWrite },
         ],
         [{ label: 'Total', session: total(s), all: total(life) }],
       )
@@ -1001,7 +1201,7 @@ export const register: Register = on => {
       const names = Object.keys(life.code ?? {}).sort((a, b) => life.code![b]!.added - life.code![a]!.added)
       if (names.length === 0) {
         return (
-          <Box flexDirection="column">
+          <Box flexDirection="column" key="code">
             {heading('Lines of code')}
             {caption('None written yet.')}
           </Box>
@@ -1010,9 +1210,9 @@ export const register: Register = on => {
       const top = names.length > 6 ? names.slice(0, 5) : names
       const rest = names.slice(top.length)
       const added = (of: Code | undefined, which: string[]) => which.reduce((sum, name) => sum + (of?.[name]?.added ?? 0), 0)
-      const rows = top.map(name => ({ label: name, color: LANGUAGES[name]?.color ?? 'inactive', session: added(s.code, [name]), all: added(life.code, [name]) }))
-      if (rest.length > 0) rows.push({ label: 'Other', color: 'inactive', session: added(s.code, rest), all: added(life.code, rest) })
-      return breakdown('Lines of code', rows, [
+      const rows: Row[] = top.map(name => ({ label: name, color: LANGUAGES[name]?.color ?? '#8c8c8c', session: added(s.code, [name]), all: added(life.code, [name]) }))
+      if (rest.length > 0) rows.push({ label: 'Other', color: 'inactive', ink: '#8c8c8c', session: added(s.code, rest), all: added(life.code, rest) })
+      return breakdown('code', 'Lines of code', rows, [
         { label: 'Added', session: linesOf(s.code).added, all: linesOf(life.code).added },
         { label: 'Removed', session: linesOf(s.code).removed, all: linesOf(life.code).removed },
       ])
@@ -1030,6 +1230,7 @@ export const register: Register = on => {
         {s.costBefore !== undefined && s.replies > 0 && row('Cost per reply', usd(Math.max(0, s.costUsd - s.costBefore) / s.replies))}
         {costed > 0 && row('Cost per session', usd(life.costUsd / costed))}
         {life.costSince && row('Costs since', day(life.costSince))}
+        {versionText !== '' && row('Version', versionText)}
       </Box>
     )
     const toggle = async () => {
@@ -1037,19 +1238,10 @@ export const register: Register = on => {
       await quietly($, () => $.store.set(DETAILS_KEY, !isDetailed))
     }
 
-    return (
-      <Box flexDirection="column" paddingX={1} rowGap={isTerminal ? 1 : 2}>
-        {context()}
-        {usedUp}
-        {s.limits.length === 0 && (
-          <Box flexDirection="column">
-            {heading('Plan usage')}
-            {caption('No limit reading yet.')}
-          </Box>
-        )}
-        {s.limits.map(limit)}
-        {balance()}
-        <Box flexDirection="column" rowGap={isTerminal ? 0 : 0.5}>
+    const cost = () => {
+      if (lookOf(set, 'cost').size === 'small') return heading('Cost', `${usd(s.costUsd)} · ${usd(life.costUsd)} all time`)
+      return (
+        <Box flexDirection="column" rowGap={isTerminal ? 0 : 0.5} key="cost">
           {heading('Cost')}
           <Box flexDirection="row">
             {figure(usd(s.costUsd), 'This session')}
@@ -1057,15 +1249,72 @@ export const register: Register = on => {
           </Box>
           {caption('Estimate at API rates, not your bill.')}
         </Box>
-        {tokens()}
-        {code()}
-        <Box flexDirection="column" rowGap={isTerminal ? 0 : 1}>
-          <Box flexDirection="row">
-            <Button key="details" plain dimColor onPress={toggle}>
-              {isDetailed ? 'Hide details' : 'Show details'}
+      )
+    }
+    // The pane is one column, or as many as there is room for: each is this wide, shares
+    // what is left over, and goes below the others where it does not fit beside them. The
+    // empty ones at the end keep a last one from stretching over the whole width.
+    const column = (key: string, children: RenderChildren) => (
+      <Box flexDirection="column" rowGap={isTerminal ? 1 : 2} width={40} flexGrow={1} flexShrink={1} marginBottom={isTerminal ? 1 : 2} key={key}>
+        {children}
+      </Box>
+    )
+
+    return (
+      <Box flexDirection="column" paddingX={1} rowGap={isTerminal ? 0 : 1}>
+        <Box flexDirection="row" gap={1} justifyContent={frozen ? 'flex-start' : 'flex-end'} key="customizing">
+          {frozen ? (
+            <Button key="done" variant="primary" onPress={() => customize(false)}>
+              Done
             </Button>
+          ) : (
+            <Button key="customize" plain dimColor onPress={() => customize(true)}>
+              Customize
+            </Button>
+          )}
+          {frozen && (
+            <Button key="reset-looks" onPress={() => restyle(() => ({}))}>
+              Reset all
+            </Button>
+          )}
+        </Box>
+        {frozen && (
+          <Box flexDirection="column" rowGap={isTerminal ? 0 : 1} marginBottom={isTerminal ? 1 : 2} key="looks">
+            <Box flexDirection="row" flexWrap="wrap" columnGap={4} rowGap={isTerminal ? 0 : 0.5}>
+              {controls('context', 'Context')}
+              {s.limits.map(l => controls(l.kind, shortTitle(l.kind)))}
+              {controls('cost', 'Cost', { sizes: ['small', 'medium'], hasShape: false })}
+              {controls('tokens', 'Tokens')}
+              {controls('code', 'Code')}
+            </Box>
+            {caption(Svg ? 'The figures stand still until you are done.' : 'The figures stand still until you are done. Circles are drawn in the apps only.')}
           </Box>
-          {isDetailed && details()}
+        )}
+        <Box flexDirection="row" flexWrap="wrap" columnGap={4} key="columns">
+          {column('limits', [
+            context(),
+            usedUp,
+            s.limits.length === 0 && (
+              <Box flexDirection="column" key="no-limits">
+                {heading('Plan usage')}
+                {caption('No limit reading yet.')}
+              </Box>
+            ),
+            ...s.limits.map(limit),
+          ])}
+          {column('money', [balance(), cost()])}
+          {column('counts', [tokens(), code()])}
+          {column('details', [
+            <Box flexDirection="row" key="toggle">
+              <Button key="details" plain dimColor onPress={toggle}>
+                {isDetailed ? 'Hide details' : 'Show details'}
+              </Button>
+            </Box>,
+            isDetailed && details(),
+          ])}
+          {[1, 2, 3].map(n => (
+            <Box width={40} flexGrow={1} flexShrink={1} key={`room-${n}`} />
+          ))}
         </Box>
       </Box>
     )

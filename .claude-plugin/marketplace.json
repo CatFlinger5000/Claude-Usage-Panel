@@ -1,7 +1,14 @@
 {
-  "name": "usagedial",
+  "name": "usage-dial",
   "description": "A live dial for your Claude usage: context window, plan limits, credits, cost, tokens and lines of code",
   "owner": { "name": "CatFlinger5000" },
-  "plugins": [{ "name": "usagedial", "source": "./" }],
-  "renames": { "usage-panel": "usagedial" }
+  "plugins": [
+    {
+      "name": "usage-dial",
+      "source": "./",
+      "category": "monitoring",
+      "tags": ["usage", "tokens", "cost", "limits", "context", "credits", "lines-of-code", "dashboard"]
+    }
+  ],
+  "renames": { "usage-panel": "usage-dial" }
 }

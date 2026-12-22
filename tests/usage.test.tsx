@@ -4,13 +4,13 @@ import type { On, PromptOrigin, SessionRateLimit } from 'claude-code'
 import type { Lifetime } from '../types'
 
 const PANE = {
-  plugin: 'usagedial',
+  plugin: 'usage-dial',
   component: 'Pane',
   requestId: 'usage',
-  props: { title: 'UsageDial', isFocused: false, bodyColumns: 36, placement: 'dock', scroll: { offset: 0, bodyRows: 60 }, view: {} },
+  props: { title: 'Usage Dial', isFocused: false, bodyColumns: 36, placement: 'dock', scroll: { offset: 0, bodyRows: 60 }, view: {} },
 } as const
 
-const BAND = { plugin: 'usagedial', component: 'AbovePrompt', requestId: 'band', props: { bodyColumns: 160, hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, scroll: { offset: 0, bodyRows: 10 }, view: {} } } as const
+const BAND = { plugin: 'usage-dial', component: 'AbovePrompt', requestId: 'band', props: { bodyColumns: 160, hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, scroll: { offset: 0, bodyRows: 10 }, view: {} } } as const
 
 const NOW = Date.parse('2026-01-15T12:00:00Z')
 const HOUR = 3_600_000
@@ -40,6 +40,8 @@ type Engine = {
   logged: string[]
   /** How many times the mod opened its pane. */
   opened: number
+  /** Whether a pane can be shown at all. Where it can, the command says nothing. */
+  canPlace: boolean
   /** Whether the pane is on screen. */
   isShown: boolean
   /** The mod's $.store, which every session shares. */
@@ -47,6 +49,11 @@ type Engine = {
   /** The mod's $.state, which Claude Code empties at a /clear and a resume. */
   state: Values
   clock: ReturnType<typeof mock.clock>
+  env: Record<string, string | undefined>
+  /** The one call that fails: an event, and for the store its key. */
+  failing?: string
+  /** What a write to the store waits for. */
+  held?: Promise<void>
 }
 
 // What stands in for Claude Code beneath the mod. A test moves the session by changing
@@ -60,34 +67,41 @@ function engine(on: On, { stored, files = {} }: { stored?: Record<string, unknow
     limits: [],
     logged: [],
     opened: 0,
+    canPlace: false,
     isShown: false,
     store: new Values(stored),
     state: new Values(),
     clock: mock.clock(on, { now: NOW }),
+    env: { HOME: '/home/me' },
   }
   on('state.get', (_$, e) => ({ value: it.state.get(e.key) }) as any)
   on('state.set', (_$, e) => ({ value: it.state.set(e.key, e.value, e.ifVersion) }))
   on('store.get', (_$, e) => (e.isVersioned ? { value: it.store.get(e.key).value, version: it.store.get(e.key).version } : { value: it.store.get(e.key).value }) as any)
-  on('store.set', (_$, e) => ({ value: it.store.set(e.key, e.value, e.ifVersion) }))
+  on('store.set', async (_$, e) => {
+    await it.held
+    return it.failing === `store.set ${e.key}` ? { deny: 'busy' } : { value: it.store.set(e.key, e.value, e.ifVersion) }
+  })
   on('session.id', () => ({ value: it.id }))
   on('session.usage', () => ({
     value: { startedAt: it.startedAt, context: { window: 200_000 }, rateLimits: it.limits, cost: { usd: it.cost } },
   }))
   on('fs.read', (_$, e) => {
     const name = Object.keys(files).find(one => e.path.endsWith(one))
-    return name === undefined ? { deny: 'no such file' } : { value: files[name]! }
+    return name === undefined || it.failing === 'fs.read' ? { deny: 'no such file' } : { value: files[name]! }
   })
-  on('env.get', (_$, e) => ({ value: e.name === 'HOME' ? '/home/me' : undefined }))
+  on('env.get', (_$, e) => ({ value: it.env[e.name] }))
   on('fs.list', (_$, e) => {
-    const names = Object.keys(files).filter(one => one.startsWith(`${e.path}/`))
-    return { value: names.map(one => ({ name: one.slice(e.path!.length + 1), kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false })) }
+    if (it.failing === 'fs.list') return { deny: 'busy' }
+    // By its end, as the path of another system comes with this one's folder before it.
+    const names = Object.keys(files).filter(one => e.path!.endsWith(one.slice(0, one.lastIndexOf('/'))))
+    return { value: names.map(one => ({ name: one.slice(one.lastIndexOf('/') + 1), kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false })) }
   })
-  on('command.register', () => ({ value: { command: 'usagedial' } }))
+  on('command.register', () => ({ value: { command: 'usage-dial' } }))
   on('ui.open', () => {
     it.opened++
-    return { value: { isPlaced: true } }
+    return { value: it.canPlace ? { isPlaced: true as const } : { isPlaced: false as const, reason: 'no surface' } }
   })
-  on('ui.panes', () => ({ value: [{ id: 'usage', title: 'UsageDial', isShown: it.isShown, isFocused: false, isPlaced: true }] }))
+  on('ui.panes', () => ({ value: [{ id: 'usage', title: 'Usage Dial', isShown: it.isShown, isFocused: false, isPlaced: true }] }))
   on('ui.log', (_$, e) => {
     it.logged.push(e.text)
     return { value: undefined }
@@ -119,7 +133,7 @@ const turn = (model: string, agentId?: string) => ({
 const prompt = (kind: 'composer' | 'bridge' | 'task-notification' | 'peer') => ({ text: 'hi', wait: false, origin: { kind } as PromptOrigin })
 
 const run = (args: string) => ({
-  command: 'usagedial',
+  command: 'usage-dial',
   args,
   origin: { kind: 'composer' as const },
   presentation: { isFullscreen: true, columns: 160 },
@@ -173,19 +187,115 @@ test('the balance has a link to the page that shows it, and a field to type it i
   await ui.unmount()
 })
 
-test('while a balance is being typed the pane is not redrawn under it', async ($, on) => {
+test('while a balance is being typed the pane is not redrawn under it, and never stops for good', async ($, on) => {
   const it = engine(on)
   it.isShown = true
   await $.session.start(START)
   await it.clock.advance(1000)
+  const beat = () => it.state.get('beat').value as number
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.input({ key: 'balance', text: '12', kind: 'change' })
-  const before = it.state.get('beat').value
+  const before = beat()
   await it.clock.advance(5000)
-  expect(it.state.get('beat').value).toBe(before)
-  await ui.input({ key: 'balance', text: '', kind: 'change' })
+  expect(beat()).toBe(before)
+  // Left there, or the pane closed, it goes on after a while.
+  await it.clock.advance(6000)
+  expect(beat()).toBeGreaterThan(before)
+
+  // So it does at once when the balance is set another way, which closes the field.
+  await $.command.run(run('credits 5'))
+  await ui.redraw()
+  await ui.press({ key: 'edit-balance' })
+  await ui.redraw()
+  await ui.input({ key: 'balance', text: '1', kind: 'change' })
+  await $.command.run(run('credits 12.78'))
+  await ui.redraw()
+  expect(await ui.find({ type: 'Input' })).toBeUndefined()
+  const set = beat()
   await it.clock.advance(1000)
-  expect(it.state.get('beat').value).toBeGreaterThan(before)
+  expect(beat()).toBeGreaterThan(set)
+  await ui.unmount()
+})
+
+test('each widget can be made smaller or larger, and drawn as a bar or a circle', async ($, on) => {
+  const it = engine(on)
+  await $.session.start(START)
+  await $.session.measure(measured(it, 1, [limit('five_hour', 10), limit('seven_day', 62)]))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const press = async (key: string) => {
+    await ui.press({ key })
+    await ui.redraw()
+  }
+  const ring = async (alt: string) => (await ui.findAll({ type: 'Svg' })).find(one => one.props.alt === alt)
+  expect(await ui.find({ key: 'shape-five_hour' })).toBeUndefined()
+
+  await press('customize')
+  expect(await ring('Current session 10% used')).toBeUndefined()
+  await press('shape-five_hour')
+  expect((await ring('Current session 10% used'))?.props.width).toBe(56)
+  await press('larger-five_hour')
+  await press('larger-five_hour')
+  expect((await ring('Current session 10% used'))?.props.width).toBe(104)
+  // The others stay as they were.
+  expect(await ring('Current week (all models) 62% used')).toBeUndefined()
+
+  expect(await ring('Context window 25% used')).toBeDefined()
+  await press('shape-context')
+  expect(await ring('Context window 25% used')).toBeUndefined()
+  await press('smaller-seven_day')
+  expect(it.store.get('looks').value).toEqual({
+    five_hour: { size: 'large', shape: 'ring' },
+    context: { size: 'medium', shape: 'bar' },
+    seven_day: { size: 'small', shape: 'bar' },
+  })
+
+  // Meanwhile the figures stand still, so that nothing moves under the pointer.
+  await $.session.measure(measured(it, 2, [limit('five_hour', 55), limit('seven_day', 62)]))
+  await ui.redraw()
+  expect(await ring('Current session 10% used')).toBeDefined()
+  await press('done')
+  expect(await ring('Current session 55% used')).toBeDefined()
+  await $.session.measure(measured(it, 2, [limit('five_hour', 10), limit('seven_day', 62)]))
+  await ui.redraw()
+  expect(await ui.find({ key: 'shape-five_hour' })).toBeUndefined()
+  expect(await ring('Current session 10% used')).toBeDefined()
+  await press('customize')
+  await press('reset-looks')
+  expect(it.store.get('looks').value).toEqual({})
+  expect(await ring('Current session 10% used')).toBeUndefined()
+  expect(await ring('Context window 25% used')).toBeDefined()
+
+  // Left open, it ends by itself.
+  await it.clock.advance(119_000)
+  await ui.redraw()
+  expect(await ui.find({ key: 'done' })).toBeDefined()
+  await it.clock.advance(3000)
+  await ui.redraw()
+  expect(await ui.find({ key: 'done' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('the look of the widgets is kept for the next session, and one that makes no sense is not used', async ($, on) => {
+  engine(on, {
+    stored: {
+      looks: { context: { size: 'huge', shape: 'cube' }, tokens: { size: 'large', shape: 'ring' }, cost: { size: 'small' } },
+      lifetime: { input: 30, output: 70, cacheRead: 0, cacheWrite: 0, messages: 0, replies: 0, sessions: 0, costUsd: 0, since: '', sessionCosts: {} },
+    },
+  })
+  await $.session.start(START)
+  for (const surface of ['desktop', 'vscode', 'mobile'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    const pie = (await ui.findAll({ type: 'Svg' })).find(one => one.props.alt === 'Tokens: Input 30%, Output 70%, Cache read 0%, Cache write 0%')
+    expect(pie?.props.width).toBe(136)
+    expect(await ui.find({ type: 'Text', text: '$0.00 · $0.00 all time' })).toBeDefined()
+    await ui.unmount()
+  }
+  // The terminal draws no circles: the size holds, the shape is a bar.
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'customize' })
+  await ui.redraw()
+  expect(await ui.find({ key: 'larger-tokens' })).toBeDefined()
+  expect(await ui.find({ key: 'shape-tokens' })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -206,6 +316,7 @@ test('lines of code are counted by language, from what the file tools really cha
   await write('Edit', { ...edited, filePath: '/w/main.py', structuredPatch: patch('+one', '+two', '-old') })
   await write('NotebookEdit', { new_source: 'x\ny\nz', old_source: 'x\ny', cell_type: 'code', language: 'python', edit_mode: 'replace', notebook_path: '/n.ipynb', original_file: '', updated_file: '' })
   await write('Write', { type: 'update', filePath: '/w/big.go', content: 'a\nb\nc\n', structuredPatch: [], originalFile: 'a\nold\n' })
+  await write('Edit', { ...edited, filePath: '/w/big.rs', oldString: 'a\nb', newString: 'a\nc\nd', structuredPatch: [] })
   // None of these is code that was written.
   await write('Write', { type: 'update', filePath: '/w/unknown.go', content: 'a\nb\n', structuredPatch: [], originalFile: null })
   await write('Write', { type: 'create', filePath: '/w/README.md', content: 'words\n', structuredPatch: [], originalFile: null })
@@ -214,13 +325,55 @@ test('lines of code are counted by language, from what the file tools really cha
   ran = { deny: 'no' }
   await $.tool.call({ tool: 'Write', file_path: '/w/no.js', content: 'x' } as any)
 
-  expect(it.store.get('lifetime').value.code).toEqual({ JavaScript: { added: 4, removed: 1 }, Python: { added: 3, removed: 1 }, Go: { added: 2, removed: 1 } })
-  expect((await $.command.run(run(''))).text).toContain('Lines of code: +9 −3 (JavaScript 4, Python 3, Go 2) this session · +9 −3 (JavaScript 4, Python 3, Go 2) all time')
+  expect(it.store.get('lifetime').value.code).toEqual({ JavaScript: { added: 4, removed: 1 }, Python: { added: 3, removed: 1 }, Go: { added: 2, removed: 1 }, Rust: { added: 2, removed: 1 } })
+  expect((await $.command.run(run(''))).text).toContain('Lines of code: +11 −4 (JavaScript 4, Python 3, Go 2, Rust 2) this session · +11 −4 (JavaScript 4, Python 3, Go 2, Rust 2) all time')
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
     for (const text of ['Lines of code', 'JavaScript', 'Python', 'Added', 'Removed']) expect(await ui.find({ type: 'Text', text })).toBeDefined()
     await ui.unmount()
   }
+})
+
+test('lines a shell command writes count where Claude Code tells of them', async ($, on) => {
+  let ran: unknown
+  on('tool.call', () => ran as any)
+  const it = engine(on)
+  await $.session.start(START)
+  const shell = async (command: string, bashEditDiff?: unknown, rest = {}) => {
+    ran = { result: { stdout: '', stderr: '', interrupted: false, ...(bashEditDiff ? { bashEditDiff } : {}) }, ...rest }
+    await $.tool.call({ tool: 'Bash', command } as any)
+  }
+  const diff = (files: Record<string, [number, number] | null>, more = {}) => ({
+    files: [],
+    moreFiles: 0,
+    changedFiles: Object.keys(files),
+    changedLines: Object.values(files).map(n => n && { added: n[0], removed: n[1] }),
+    ...more,
+  })
+  await shell("cat > app.py <<'E'", diff({ '/w/app.py': [30, 2], '/w/README.md': [9, 9], '/w/big.js': null }))
+  // What failed can have written all the same.
+  await shell('sed -i s/a/b/ main.ts && false', diff({ '/w/main.ts': [4, 4] }), { isError: true })
+  // Two side by side that bring the same comparison along are one.
+  for (const command of ['a', 'b']) await shell(command, diff({ '/w/x.go': [5, 0] }, { shared: true }))
+  // Some sessions name the files without their totals: the hunks have the lines.
+  const hunks = [{ filePath: '/w/y.rs', hunks: patch('+a', '-b') }]
+  await shell('c', { files: hunks, moreFiles: 0, changedFiles: ['/w/y.rs'] })
+  await shell('c', { files: hunks, moreFiles: 0, changedFiles: ['/w/y.rs'], changedLines: [{ added: 1, removed: 1 }] })
+  // No code of Claude's: none told of, another branch's, not known.
+  await shell('ls')
+  await shell('cd /w && git checkout -q other', diff({ '/w/app.py': [500, 500] }))
+  await shell('git -C /w pull', diff({ '/w/app.py': [500, 500] }))
+  await shell('d', diff({ '/w/app.py': [500, 500] }, { unavailable: true }))
+  // A commit moves nothing.
+  await shell('echo x >> app.py && git add -A && git commit -qm checkout', diff({ '/w/app.py': [1, 0] }))
+
+  await it.clock.advance(1)
+  expect(it.store.get('lifetime').value.code).toEqual({
+    Python: { added: 31, removed: 2 },
+    TypeScript: { added: 4, removed: 4 },
+    Go: { added: 5, removed: 0 },
+    Rust: { added: 2, removed: 2 },
+  })
 })
 
 test('a weekly limit for one model goes by its name', async ($, on) => {
@@ -237,9 +390,91 @@ test('of two older copies the newer name is the one brought over', async ($, on)
   const saved = (costUsd: number) =>
     JSON.stringify({ lifetime: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, messages: 0, replies: 0, sessions: 1, costUsd, since: '2026-01-01T00:00:00Z', sessionCosts: { x: costUsd } } })
   const folder = '/home/me/.claude/plugins/store'
-  engine(on, { files: { [`${folder}/usage-panel_claude-usage-panel-b68933c2d13f.json`]: saved(7), [`${folder}/usagedial_claude-usage-panel-88da9f564779.json`]: saved(9), [`${folder}/other_x-1.json`]: saved(99) } })
+  engine(on, { files: { [`${folder}/usage-panel_claude-usage-panel-b68933c2d13f.json`]: saved(7), [`${folder}/usage-dial_claude-usage-panel-88da9f564779.json`]: saved(9), [`${folder}/other_x-1.json`]: saved(99) } })
   await $.session.start(START)
   expect((await $.command.run(run(''))).text).toContain('$9.00 all time')
+})
+
+const STORE = '/.claude/plugins/store'
+const OLD = 'usage-panel_claude-usage-panel-b68933c2d13f.json'
+const old = (more = {}) =>
+  JSON.stringify({
+    lifetime: { input: 700, output: 300, cacheRead: 0, cacheWrite: 0, messages: 9, replies: 8, sessions: 2, costUsd: 7, since: '2026-01-01T00:00:00Z', sessionCosts: { 'session-a': 2, x: 5 } },
+    credits: { balanceUsd: 12.78, setAt: '2026-01-02T00:00:00Z', spentUsd: 2 },
+    ...more,
+  })
+
+test('on Windows the old totals are found where HOME is another folder', async ($, on) => {
+  const it = engine(on, { files: { [`C:\\Users\\me${STORE}/${OLD}`]: old() } })
+  it.env = { HOME: 'H:/', USERPROFILE: 'C:\\Users\\me' }
+  await $.session.start(START)
+  expect((await $.command.run(run('credits'))).text).toContain('$10.78 left')
+})
+
+for (const event of ['fs.list', 'fs.read', 'store.set credits'])
+  test(`old totals that do not come over because of a failed ${event} do at the next start, with what was counted since`, async ($, on) => {
+    const it = engine(on, { files: { [`/home/me${STORE}/${OLD}`]: old() } })
+    it.failing = event
+    it.cost = 3
+    await $.session.start(START)
+    await $.turn.complete(turn('claude-opus-5-5'))
+    expect((await $.command.run(run(''))).text).toContain('$3.00 all time')
+
+    it.failing = undefined
+    for (let start = 0; start < 2; start++) await $.session.start(START)
+    const { text } = await $.command.run(run(''))
+    expect(text).toContain('$8.00 all time')
+    expect(text).toContain('Sessions: 2')
+    expect(it.store.get('lifetime').value.messages).toBe(9)
+    expect(it.store.get('lifetime').value.replies).toBe(9)
+    expect(it.store.get('credits').value.balanceUsd).toBe(12.78)
+  })
+
+test('a newer old file that is broken leaves the older one to be used', async ($, on) => {
+  engine(on, { files: { [`/home/me${STORE}/${OLD}`]: old(), [`/home/me${STORE}/usage-dial_claude-usage-panel-88da9f564779.json`]: '' } })
+  await $.session.start(START)
+  expect((await $.command.run(run(''))).text).toContain('$7.00 all time')
+})
+
+test("a mod installed under the marketplace's old name does not take its own file for an old one", async ($, on) => {
+  const files: Record<string, string> = {}
+  const it = engine(on, { files })
+  it.cost = 4
+  await $.session.start(START)
+  files[`/home/me${STORE}/usage-dial_claude-usage-panel-88da9f564779.json`] = JSON.stringify({ lifetime: it.store.get('lifetime').value })
+  await $.session.start(START)
+  expect((await $.command.run(run(''))).text).toContain('$4.00 all time')
+  expect(it.store.get('lifetime').value.sessions).toBe(1)
+})
+
+test("figures of the session before, come late, are not taken for the new one's", async ($, on) => {
+  const it = engine(on, { stored: { credits: { balanceUsd: 100, setAt: '2026-01-02T00:00:00Z', spentUsd: 0 } } })
+  await $.session.start(START)
+  const late = measured(it, 10, [limit('five_hour', 100)])
+  await $.session.measure(late)
+  expect((await $.command.run(run(''))).text).toContain('$10.00 all time')
+  const spent = it.store.get('credits').value.spentUsd
+
+  it.id = 'session-b'
+  it.cost = 0
+  await $.session.measure(late)
+  expect((await $.command.run(run(''))).text).toContain('$0.00 this session · $10.00 all time')
+  expect(it.store.get('credits').value.spentUsd).toBe(spent)
+})
+
+test("Claude's edit does not wait for its lines to be counted", async ($, on) => {
+  on('tool.call', () => ({ result: { type: 'create', filePath: '/w/a.js', content: 'a\n', structuredPatch: [], originalFile: null } }) as any)
+  const it = engine(on)
+  await $.session.start(START)
+  let free = () => {}
+  it.held = new Promise(done => (free = done))
+  const ran = await $.tool.call({ tool: 'Write', file_path: '/w/a.js', content: 'a\n' } as any)
+  expect(ran.deny).toBeUndefined()
+  expect(it.store.get('lifetime').value.code?.JavaScript).toBeUndefined()
+  free()
+  await it.clock.advance(1)
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: 'session-a', resume: { id: 'session-a' } })
+  expect(it.store.get('lifetime').value.code?.JavaScript).toEqual({ added: 1, removed: 0 })
 })
 
 test('an old file that cannot be read leaves a fresh start', async ($, on) => {
@@ -611,7 +846,7 @@ test('a balance is read as typed or refused, never misread', async ($, on) => {
   for (const bad of ['12,78', 'abc', '-5', '12.789', '1 2'])
     expect((await $.command.run(run(`credits ${bad}`))).text).toContain(`"${bad}" is not a balance.`)
   expect(it.store.get('credits').value.balanceUsd).toBe(1234.5)
-  expect((await $.command.run(run('credit 5'))).text).toContain('Usage: /usagedial')
+  expect((await $.command.run(run('credit 5'))).text).toContain('Usage: /usage-dial')
 })
 
 test('times and large numbers read right at their edges', async ($, on) => {
@@ -658,7 +893,7 @@ test('a store that cannot be written costs the totals, not the session figures o
   expect(it.logged.length).toBeGreaterThan(0)
 })
 
-test('/usagedial says why where no surface can draw the pane', async ($, on) => {
+test('/usage-dial says why where no surface can draw the pane', async ($, on) => {
   on('ui.open', { id: 'usage' }, () => ({ value: { isPlaced: false, reason: 'no surface places panes' } }))
   engine(on)
   await $.session.start(START)
@@ -670,12 +905,22 @@ test('/usagedial says why where no surface can draw the pane', async ($, on) => 
   expect(r.text).toContain("The pane can't be shown here (no surface places panes).")
 })
 
-test('/usagedial prints the figures and its version even when the pane opens', async ($, on) => {
-  engine(on, { files: { 'plugin.json': '{"version":"9.9.9"}' } })
+test('/usage-dial opens the pane and says nothing in the chat; without a pane it prints the figures', async ($, on) => {
+  const it = engine(on, { files: { 'plugin.json': '{"version":"9.9.9"}' }, stored: { isDetailed: true } })
   await $.session.start(START)
   await $.turn.complete(turn('claude-opus-5-5'))
 
-  const r = await $.command.run(run(''))
-  expect(r.text).toContain('Tokens: 1500 this session')
-  expect(r.text).toContain('Pane opened. (UsageDial 9.9.9)')
+  it.canPlace = true
+  const shown = await $.command.run(run(''))
+  expect(it.opened).toBe(1)
+  expect(shown.text).toBeUndefined()
+  expect(shown.context).toBeUndefined()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: '9.9.9' })).toBeDefined()
+  await ui.unmount()
+
+  it.canPlace = false
+  const { text } = await $.command.run(run(''))
+  expect(text).toContain('Tokens: 1500 this session')
+  expect(text).toContain('(Usage Dial 9.9.9)')
 })
