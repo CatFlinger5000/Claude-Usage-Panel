@@ -60,6 +60,24 @@ claude plugin install usage-dial --marketplace CatFlinger5000/Claude-Usage-Panel
 
 In the desktop app, where `/plugin` doesn't run: click + next to the prompt box, then Plugins → Add marketplace with `CatFlinger5000/Claude-Usage-Panel`, then Add plugin.
 
+### In every chat on your Claude account
+
+An install on your computer doesn't reach cloud sessions. To have Usage Dial in every new cloud session, and in every terminal session where you're signed in to Claude, add it to your account once:
+
+1. Open [claude.ai/customize/plugins](https://claude.ai/customize/plugins).
+2. Choose Add → Add marketplace → Add from a repository, and enter `CatFlinger5000/Claude-Usage-Panel`.
+3. Find Usage Dial under Discover and choose Add.
+4. Start a new session. Sessions that are already open don't change.
+
+A few things to know:
+
+- For sessions the desktop app runs on your own computer, install it there as above too. Claude's documentation doesn't say clearly whether account plugins load in them.
+- Where both are present, the copy installed on the computer is the one that runs.
+- It works in Claude Code only, not in ordinary Claude chats.
+- Each cloud session starts on a fresh machine, so there "All time" covers that session alone, and the credit balance has to be entered again.
+
+### Update or remove
+
 To update, run `claude plugin marketplace update usage-dial`, then `claude plugin update usage-dial@usage-dial`, and start a new session. Claude Code doesn't update it by itself unless you turn on auto-update for this marketplace in `/plugin`. To remove it, run `claude plugin uninstall usage-dial@usage-dial`.
 
 ## Commands
