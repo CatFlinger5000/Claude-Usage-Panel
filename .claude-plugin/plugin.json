@@ -1,7 +1,8 @@
 {
-  "name": "usage-panel",
-  "version": "0.3.0",
-  "description": "Right-hand pane with live token usage, context window, cost, plan limits and lifetime totals",
+  "name": "usagedial",
+  "displayName": "UsageDial",
+  "version": "0.4.0",
+  "description": "A live dial for your Claude usage: context window, plan limits, credits, cost, tokens and lines of code",
   "author": { "name": "CatFlinger5000", "url": "https://github.com/CatFlinger5000" },
   "homepage": "https://github.com/CatFlinger5000/Claude-Usage-Panel",
   "repository": "https://github.com/CatFlinger5000/Claude-Usage-Panel",

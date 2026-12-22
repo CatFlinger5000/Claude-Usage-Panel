@@ -1,5 +1,10 @@
 export type Tokens = { input: number; output: number; cacheRead: number; cacheWrite: number }
 
+export type Lines = { added: number; removed: number }
+
+/** Lines written, by language. */
+export type Code = Record<string, Lines>
+
 export type Limit = { kind: string; percentUsed: number; resetsAt?: string }
 
 /** What the mod counts itself for one session; kept in the store so a resume carries on from it. */
@@ -7,6 +12,7 @@ export type SessionCounts = Tokens & {
   messages: number
   replies: number
   lastTurnTokens: number
+  code?: Code
   model: string
   /** What the session had cost before the mod began to count its replies; unknown for one first counted by 0.2.5 or older. */
   costBefore?: number
@@ -30,6 +36,7 @@ export type Lifetime = Tokens & {
   replies: number
   sessions: number
   costUsd: number
+  code?: Code
   since: string
   /** Each session's own running cost, by session id; costUsd is their sum. */
   sessionCosts?: Record<string, number>
@@ -49,11 +56,13 @@ export type View = {
   isDetailed: boolean
   /** Whether the field for the credit balance shows, and what was wrong with the last text in it. */
   isEditing: boolean
+  /** Whether there is text in the field that is not saved yet. */
+  isTyping?: boolean
   problem?: string
 }
 
 declare module 'claude-code' {
   interface PluginState {
-    'usage-panel': { live: Live; lifetime: Lifetime; credits: Credits | null; view: View; beat: number }
+    usagedial: { live: Live; lifetime: Lifetime; credits: Credits | null; view: View; beat: number }
   }
 }

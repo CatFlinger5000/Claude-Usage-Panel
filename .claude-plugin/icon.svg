@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="UsageDial">
+  <rect width="512" height="512" rx="112" fill="#2d2d2b"/>
+  <g fill="none" stroke-width="56" stroke-linecap="round">
+    <path d="M141.1 372.4A150 150 0 1 1 370.9 372.4" stroke="#4d4d4b"/>
+    <path d="M141.1 372.4A150 150 0 1 1 374.2 183.7" stroke="#6aabf1"/>
+  </g>
+  <path d="M256 276L317.5 228.0" stroke="#ffffff" stroke-width="30" stroke-linecap="round"/>
+  <circle cx="256" cy="276" r="32" fill="#ffffff"/>
+</svg>

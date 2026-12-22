@@ -4,13 +4,13 @@ import type { On, PromptOrigin, SessionRateLimit } from 'claude-code'
 import type { Lifetime } from '../types'
 
 const PANE = {
-  plugin: 'usage-panel',
+  plugin: 'usagedial',
   component: 'Pane',
   requestId: 'usage',
-  props: { title: 'Usage', isFocused: false, bodyColumns: 36, placement: 'dock', scroll: { offset: 0, bodyRows: 60 }, view: {} },
+  props: { title: 'UsageDial', isFocused: false, bodyColumns: 36, placement: 'dock', scroll: { offset: 0, bodyRows: 60 }, view: {} },
 } as const
 
-const BAND = { plugin: 'usage-panel', component: 'AbovePrompt', requestId: 'band', props: { bodyColumns: 160, hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, scroll: { offset: 0, bodyRows: 10 }, view: {} } } as const
+const BAND = { plugin: 'usagedial', component: 'AbovePrompt', requestId: 'band', props: { bodyColumns: 160, hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, scroll: { offset: 0, bodyRows: 10 }, view: {} } } as const
 
 const NOW = Date.parse('2026-01-15T12:00:00Z')
 const HOUR = 3_600_000
@@ -77,12 +77,17 @@ function engine(on: On, { stored, files = {} }: { stored?: Record<string, unknow
     const name = Object.keys(files).find(one => e.path.endsWith(one))
     return name === undefined ? { deny: 'no such file' } : { value: files[name]! }
   })
-  on('command.register', () => ({ value: { command: 'usage-panel' } }))
+  on('env.get', (_$, e) => ({ value: e.name === 'HOME' ? '/home/me' : undefined }))
+  on('fs.list', (_$, e) => {
+    const names = Object.keys(files).filter(one => one.startsWith(`${e.path}/`))
+    return { value: names.map(one => ({ name: one.slice(e.path!.length + 1), kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false })) }
+  })
+  on('command.register', () => ({ value: { command: 'usagedial' } }))
   on('ui.open', () => {
     it.opened++
     return { value: { isPlaced: true } }
   })
-  on('ui.panes', () => ({ value: [{ id: 'usage', title: 'Usage', isShown: it.isShown, isFocused: false, isPlaced: true }] }))
+  on('ui.panes', () => ({ value: [{ id: 'usage', title: 'UsageDial', isShown: it.isShown, isFocused: false, isPlaced: true }] }))
   on('ui.log', (_$, e) => {
     it.logged.push(e.text)
     return { value: undefined }
@@ -114,7 +119,7 @@ const turn = (model: string, agentId?: string) => ({
 const prompt = (kind: 'composer' | 'bridge' | 'task-notification' | 'peer') => ({ text: 'hi', wait: false, origin: { kind } as PromptOrigin })
 
 const run = (args: string) => ({
-  command: 'usage-panel',
+  command: 'usagedial',
   args,
   origin: { kind: 'composer' as const },
   presentation: { isFullscreen: true, columns: 160 },
@@ -141,14 +146,13 @@ test("a subagent's tokens count, but not as a reply", async ($, on) => {
   await ui.unmount()
 })
 
-test('a balance typed in the pane is saved, and a mistyped one is asked for again', async ($, on) => {
+test('the balance has a link to the page that shows it, and a field to type it in', async ($, on) => {
   const it = engine(on)
   await $.session.start(START)
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  await ui.press({ key: 'edit-balance' })
-  await ui.redraw()
-  expect(await ui.find({ type: 'Text', text: 'Settings → Usage' })).toBeDefined()
+  const link = await ui.find({ type: 'Link', text: 'Add balance' })
+  expect(link?.props.href).toBe('https://claude.ai/settings/usage')
   await ui.input({ key: 'balance', text: '12,78' })
   await ui.redraw()
   expect(await ui.find({ type: 'Text', text: 'Type an amount' })).toBeDefined()
@@ -158,7 +162,110 @@ test('a balance typed in the pane is saved, and a mistyped one is asked for agai
   expect(await ui.find({ type: 'Text', text: '$12.78' })).toBeDefined()
   expect(await ui.find({ type: 'Input' })).toBeUndefined()
   expect(it.store.get('credits').value.balanceUsd).toBe(12.78)
+
+  await ui.press({ key: 'edit-balance' })
+  await ui.redraw()
+  expect(await ui.find({ type: 'Link' })).toBeDefined()
+  await ui.input({ key: 'balance', text: '20' })
+  await ui.redraw()
+  expect(await ui.find({ type: 'Text', text: '$20.00' })).toBeDefined()
+  expect(await ui.find({ type: 'Input' })).toBeUndefined()
   await ui.unmount()
+})
+
+test('while a balance is being typed the pane is not redrawn under it', async ($, on) => {
+  const it = engine(on)
+  it.isShown = true
+  await $.session.start(START)
+  await it.clock.advance(1000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.input({ key: 'balance', text: '12', kind: 'change' })
+  const before = it.state.get('beat').value
+  await it.clock.advance(5000)
+  expect(it.state.get('beat').value).toBe(before)
+  await ui.input({ key: 'balance', text: '', kind: 'change' })
+  await it.clock.advance(1000)
+  expect(it.state.get('beat').value).toBeGreaterThan(before)
+  await ui.unmount()
+})
+
+const patch = (...lines: string[]) => [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines }]
+
+test('lines of code are counted by language, from what the file tools really changed', async ($, on) => {
+  let ran: unknown
+  on('tool.call', () => ran as any)
+  const it = engine(on)
+  await $.session.start(START)
+  const write = async (tool: 'Write' | 'Edit' | 'NotebookEdit', result: Record<string, unknown>, rest = {}) => {
+    ran = { result, ...rest }
+    await $.tool.call({ tool, file_path: '/x', content: '', old_string: '', new_string: '', notebook_path: '/x', new_source: '' } as any)
+  }
+  const edited = { oldString: '', newString: '', originalFile: '', userModified: false, replaceAll: false }
+  await write('Write', { type: 'create', filePath: 'C:\\code\\app.js', content: 'a\nb\nc\n', structuredPatch: [], originalFile: null })
+  await write('Write', { type: 'update', filePath: '/w/app.js', content: 'a\nX\nc\n', structuredPatch: patch(' a', '-b', '+X', ' c'), originalFile: 'a\nb\nc\n' })
+  await write('Edit', { ...edited, filePath: '/w/main.py', structuredPatch: patch('+one', '+two', '-old') })
+  await write('NotebookEdit', { new_source: 'x\ny\nz', old_source: 'x\ny', cell_type: 'code', language: 'python', edit_mode: 'replace', notebook_path: '/n.ipynb', original_file: '', updated_file: '' })
+  await write('Write', { type: 'update', filePath: '/w/big.go', content: 'a\nb\nc\n', structuredPatch: [], originalFile: 'a\nold\n' })
+  // None of these is code that was written.
+  await write('Write', { type: 'update', filePath: '/w/unknown.go', content: 'a\nb\n', structuredPatch: [], originalFile: null })
+  await write('Write', { type: 'create', filePath: '/w/README.md', content: 'words\n', structuredPatch: [], originalFile: null })
+  await write('Edit', { ...edited, filePath: '/w/held.py', structuredPatch: patch('+held'), staged: true })
+  await write('Edit', { ...edited, filePath: '/w/bad.py', structuredPatch: patch('+bad') }, { isError: true })
+  ran = { deny: 'no' }
+  await $.tool.call({ tool: 'Write', file_path: '/w/no.js', content: 'x' } as any)
+
+  expect(it.store.get('lifetime').value.code).toEqual({ JavaScript: { added: 4, removed: 1 }, Python: { added: 3, removed: 1 }, Go: { added: 2, removed: 1 } })
+  expect((await $.command.run(run(''))).text).toContain('Lines of code: +9 −3 (JavaScript 4, Python 3, Go 2) this session · +9 −3 (JavaScript 4, Python 3, Go 2) all time')
+  for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    for (const text of ['Lines of code', 'JavaScript', 'Python', 'Added', 'Removed']) expect(await ui.find({ type: 'Text', text })).toBeDefined()
+    await ui.unmount()
+  }
+})
+
+test('a weekly limit for one model goes by its name', async ($, on) => {
+  const it = engine(on)
+  await $.session.start(START)
+  await $.session.measure(measured(it, 1, [limit('seven_day', 62), limit('seven_day_fable', 69)]))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'Current week (Fable)' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '69%' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('of two older copies the newer name is the one brought over', async ($, on) => {
+  const saved = (costUsd: number) =>
+    JSON.stringify({ lifetime: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, messages: 0, replies: 0, sessions: 1, costUsd, since: '2026-01-01T00:00:00Z', sessionCosts: { x: costUsd } } })
+  const folder = '/home/me/.claude/plugins/store'
+  engine(on, { files: { [`${folder}/usage-panel_claude-usage-panel-b68933c2d13f.json`]: saved(7), [`${folder}/usagedial_claude-usage-panel-88da9f564779.json`]: saved(9), [`${folder}/other_x-1.json`]: saved(99) } })
+  await $.session.start(START)
+  expect((await $.command.run(run(''))).text).toContain('$9.00 all time')
+})
+
+test('an old file that cannot be read leaves a fresh start', async ($, on) => {
+  engine(on, { files: { '/home/me/.claude/plugins/store/usage-panel_claude-usage-panel-b68933c2d13f.json': '{ broken' } })
+  await $.session.start(START)
+  expect((await $.command.run(run(''))).text).toContain('$0.00 all time')
+})
+
+test('what was saved under the old name is brought over once', async ($, on) => {
+  const old = {
+    lifetime: { input: 700, output: 300, cacheRead: 0, cacheWrite: 0, messages: 9, replies: 8, sessions: 4, costUsd: 7, since: '2026-01-01T00:00:00Z', sessionCosts: { 'session-a': 2, x: 5 } },
+    credits: { balanceUsd: 12.78, setAt: '2026-01-02T00:00:00Z', spentUsd: 2 },
+  }
+  const it = engine(on, { files: { '/home/me/.claude/plugins/store/usage-panel_claude-usage-panel-b68933c2d13f.json': JSON.stringify(old) } })
+  it.cost = 3
+  await $.session.start(START)
+  expect((await $.command.run(run('credits'))).text).toContain('$10.78 left')
+  const { text } = await $.command.run(run(''))
+  expect(text).toContain('$3.00 this session · $8.00 all time')
+  expect(text).toContain('1000 all time')
+  expect(text).toContain('Sessions: 4')
+
+  // Later starts keep the new figures.
+  await $.command.run(run('credits 50'))
+  await $.session.start(START)
+  expect((await $.command.run(run('credits'))).text).toContain('$50.00 left')
 })
 
 test('a limit says where it is heading, once there is enough of its window to go by', async ($, on) => {
@@ -504,7 +611,7 @@ test('a balance is read as typed or refused, never misread', async ($, on) => {
   for (const bad of ['12,78', 'abc', '-5', '12.789', '1 2'])
     expect((await $.command.run(run(`credits ${bad}`))).text).toContain(`"${bad}" is not a balance.`)
   expect(it.store.get('credits').value.balanceUsd).toBe(1234.5)
-  expect((await $.command.run(run('credit 5'))).text).toContain('Usage: /usage-panel')
+  expect((await $.command.run(run('credit 5'))).text).toContain('Usage: /usagedial')
 })
 
 test('times and large numbers read right at their edges', async ($, on) => {
@@ -551,7 +658,7 @@ test('a store that cannot be written costs the totals, not the session figures o
   expect(it.logged.length).toBeGreaterThan(0)
 })
 
-test('/usage-panel says why where no surface can draw the pane', async ($, on) => {
+test('/usagedial says why where no surface can draw the pane', async ($, on) => {
   on('ui.open', { id: 'usage' }, () => ({ value: { isPlaced: false, reason: 'no surface places panes' } }))
   engine(on)
   await $.session.start(START)
@@ -563,12 +670,12 @@ test('/usage-panel says why where no surface can draw the pane', async ($, on) =
   expect(r.text).toContain("The pane can't be shown here (no surface places panes).")
 })
 
-test('/usage-panel prints the figures and its version even when the pane opens', async ($, on) => {
+test('/usagedial prints the figures and its version even when the pane opens', async ($, on) => {
   engine(on, { files: { 'plugin.json': '{"version":"9.9.9"}' } })
   await $.session.start(START)
   await $.turn.complete(turn('claude-opus-5-5'))
 
   const r = await $.command.run(run(''))
   expect(r.text).toContain('Tokens: 1500 this session')
-  expect(r.text).toContain('Usage pane opened. (usage-panel 9.9.9)')
+  expect(r.text).toContain('Pane opened. (UsageDial 9.9.9)')
 })

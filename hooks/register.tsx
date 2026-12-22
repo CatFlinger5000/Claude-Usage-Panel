@@ -1,10 +1,10 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, PromptOrigin, Register, RenderChildren, SessionUsage, TurnUsage } from 'claude-code'
+import type { BuiltinToolResults, EngineInterface, PromptOrigin, Register, RenderChildren, SessionUsage, TurnUsage } from 'claude-code'
 
-import type { Credits, Lifetime, Limit, Live, SessionCounts, Tokens, View } from '../types'
+import type { Code, Credits, Lifetime, Limit, Lines, Live, SessionCounts, Tokens, View } from '../types'
 
 const PANE = 'usage'
-const TITLE = 'Usage'
+const TITLE = 'UsageDial'
 
 // Keys in $.store, which every session shares.
 const STORE_KEY = 'lifetime'
@@ -15,9 +15,12 @@ const DETAILS_KEY = 'isDetailed'
 // How many sessions' own counts are kept, for when one is resumed.
 const KEPT_SESSIONS = 100
 
-const USAGE = 'Usage: /usage-panel, /usage-panel credits, or /usage-panel credits <balance> (for example 12.78)'
+const USAGE = 'Usage: /usagedial, /usagedial credits, or /usagedial credits <balance> (for example 12.78)'
 
 const HOUR = 3_600_000
+
+// Claude's own page with the credit balance.
+const USAGE_PAGE = 'https://claude.ai/settings/usage'
 
 const ZERO: Tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
 
@@ -26,7 +29,7 @@ const MAIN = 'main'
 
 const NO_COUNTS: SessionCounts = { ...ZERO, messages: 0, replies: 0, lastTurnTokens: 0, model: '' }
 
-const live = atom({ plugin: 'usage-panel', key: 'live' } as const, {
+const live = atom({ plugin: 'usagedial', key: 'live' } as const, {
   ...NO_COUNTS,
   sessionId: '',
   contextWindow: 0,
@@ -35,7 +38,7 @@ const live = atom({ plugin: 'usage-panel', key: 'live' } as const, {
   startedAt: 0,
 } as Live)
 
-const lifetime = atom({ plugin: 'usage-panel', key: 'lifetime' } as const, {
+const lifetime = atom({ plugin: 'usagedial', key: 'lifetime' } as const, {
   ...ZERO,
   messages: 0,
   replies: 0,
@@ -45,16 +48,110 @@ const lifetime = atom({ plugin: 'usage-panel', key: 'lifetime' } as const, {
 } as Lifetime)
 
 // Claude Code does not give mods the credit balance, so the person enters it once
-// (/usage-panel credits 12.78) and the pane counts down from it.
-const credits = atom({ plugin: 'usage-panel', key: 'credits' } as const, null as Credits | null)
+// (/usagedial credits 12.78) and the pane counts down from it.
+const credits = atom({ plugin: 'usagedial', key: 'credits' } as const, null as Credits | null)
 
 // What the person has opened in the pane: the details, and the field for the balance.
-const view = atom({ plugin: 'usage-panel', key: 'view' } as const, { isDetailed: false, isEditing: false } as View)
+const view = atom({ plugin: 'usagedial', key: 'view' } as const, { isDetailed: false, isEditing: false } as View)
 
 // The time the pane was last asked to move its clocks on; it reads this to be drawn again.
-const beat = atom({ plugin: 'usage-panel', key: 'beat' } as const, 0)
+const beat = atom({ plugin: 'usagedial', key: 'beat' } as const, 0)
 
 const total = (t: Tokens) => t.input + t.output + t.cacheRead + t.cacheWrite
+
+// Languages by file extension (or whole file name), in colors near GitHub's own, told apart
+// where two of those are alike. Prose
+// and data (Markdown, JSON, YAML) are no code, and are not counted.
+const LANGUAGES: Record<string, { color: string; files: string }> = {
+  JavaScript: { color: '#e3c93a', files: 'js mjs cjs jsx' },
+  TypeScript: { color: '#3178c6', files: 'ts mts cts tsx' },
+  Python: { color: '#2fa572', files: 'py pyi pyw' },
+  HTML: { color: '#e34c26', files: 'html htm' },
+  CSS: { color: '#8a5fc7', files: 'css scss sass less' },
+  Java: { color: '#b07219', files: 'java' },
+  Kotlin: { color: '#a97bff', files: 'kt kts' },
+  Swift: { color: '#f05138', files: 'swift' },
+  C: { color: '#8c8c8c', files: 'c h' },
+  'C++': { color: '#f34b7d', files: 'cpp cc cxx hpp hh hxx' },
+  'C#': { color: '#3a9a2c', files: 'cs' },
+  Go: { color: '#00add8', files: 'go' },
+  Rust: { color: '#dea584', files: 'rs' },
+  Ruby: { color: '#c0392b', files: 'rb rake gemfile rakefile' },
+  PHP: { color: '#7a86b8', files: 'php' },
+  Shell: { color: '#89e051', files: 'sh bash zsh fish' },
+  PowerShell: { color: '#2f6fb5', files: 'ps1 psm1' },
+  SQL: { color: '#e38c00', files: 'sql' },
+  Vue: { color: '#41b883', files: 'vue' },
+  Svelte: { color: '#ff3e00', files: 'svelte' },
+  Dart: { color: '#00b4ab', files: 'dart' },
+  Lua: { color: '#5c6bc0', files: 'lua' },
+  Luau: { color: '#00a2ff', files: 'luau' },
+  R: { color: '#198ce7', files: 'r' },
+  Scala: { color: '#c22d40', files: 'scala sc' },
+  Elixir: { color: '#8e6fa8', files: 'ex exs' },
+  Haskell: { color: '#7d6fa3', files: 'hs' },
+  GDScript: { color: '#478cbf', files: 'gd' },
+  Zig: { color: '#ec915c', files: 'zig' },
+  Terraform: { color: '#844fba', files: 'tf hcl' },
+  Dockerfile: { color: '#4d8ba0', files: 'dockerfile' },
+  Makefile: { color: '#5fa04e', files: 'makefile mk' },
+}
+
+const LANGUAGE_OF: ReadonlyMap<string, string> = new Map(
+  Object.entries(LANGUAGES).flatMap(([name, { files }]) => files.split(' ').map(file => [file, name] as const)),
+)
+
+function languageOf(path: string): string | undefined {
+  const file = path.split(/[\\/]/).pop()!.toLowerCase()
+  return LANGUAGE_OF.get(file) ?? (file.includes('.') ? LANGUAGE_OF.get(file.split('.').pop()!) : undefined)
+}
+
+const linesIn = (text: string) => (text === '' ? [] : text.replace(/\r?\n$/, '').split('\n'))
+
+const inPatch = (patch: readonly { lines: readonly string[] }[]): Lines => {
+  const lines = patch.flatMap(hunk => hunk.lines)
+  return { added: lines.filter(l => l.startsWith('+')).length, removed: lines.filter(l => l.startsWith('-')).length }
+}
+
+// The lines one text has that the other does not, for a notebook's cell, which comes with no patch.
+function changedLines(before: string, after: string): Lines {
+  const left = new Map<string, number>()
+  for (const line of linesIn(before)) left.set(line, (left.get(line) ?? 0) + 1)
+  let added = 0
+  for (const line of linesIn(after)) {
+    const n = left.get(line) ?? 0
+    if (n > 0) left.set(line, n - 1)
+    else added++
+  }
+  return { added, removed: [...left.values()].reduce((a, b) => a + b, 0) }
+}
+
+function plusCode(to: Code = {}, add: Code = {}): Code {
+  const sum = { ...to }
+  for (const [name, n] of Object.entries(add))
+    sum[name] = { added: (sum[name]?.added ?? 0) + n.added, removed: (sum[name]?.removed ?? 0) + n.removed }
+  return sum
+}
+
+// What one call of a file tool wrote; undefined where nothing was written or it is no code.
+function writtenBy(tool: string, result: unknown): (Lines & { language: string }) | undefined {
+  if (tool === 'NotebookEdit') {
+    const r = result as BuiltinToolResults['NotebookEdit']
+    if (r.error || r.cell_type !== 'code') return undefined
+    const language = Object.keys(LANGUAGES).find(name => name.toLowerCase() === r.language.toLowerCase())
+    return language === undefined ? undefined : { language, ...changedLines(r.edit_mode === 'insert' ? '' : (r.old_source ?? ''), r.edit_mode === 'delete' ? '' : r.new_source) }
+  }
+  const r = result as BuiltinToolResults['Edit'] | BuiltinToolResults['Write']
+  const language = languageOf(r.filePath)
+  if (r.staged || !language) return undefined
+  if ('type' in r && r.type === 'create') return { language, added: linesIn(r.content).length, removed: 0 }
+  // A file too large to compare in time comes with an empty patch.
+  if ('type' in r && r.structuredPatch.length === 0) return { language, ...changedLines(r.originalFile ?? r.content, r.content) }
+  return { language, ...inPatch(r.structuredPatch) }
+}
+
+const linesOf = (code: Code = {}): Lines =>
+  Object.values(code).reduce((sum, n) => ({ added: sum.added + n.added, removed: sum.removed + n.removed }), { added: 0, removed: 0 })
 
 const tokensOf = (u: TurnUsage): Tokens => ({
   input: u.input_tokens,
@@ -190,11 +287,20 @@ function modelName(id: string): string {
 
 const day = (iso: string) => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
 
+// The model a weekly limit is for alone. Claude Code gives mods no such limit yet; one it
+// comes to give is named as Claude names it.
+function limitedModel(kind: string): string | undefined {
+  const model = /^seven_day_(fable|opus|sonnet|haiku)$/.exec(kind)?.[1]
+  return model && `${model[0]!.toUpperCase()}${model.slice(1)}`
+}
+
 // The same titles Claude's /usage screen uses.
 function limitTitle(kind: string): string {
   if (kind === 'five_hour') return 'Current session'
   if (kind === 'seven_day') return 'Current week (all models)'
   if (kind === 'spend_limit') return 'Monthly spend limit'
+  const model = limitedModel(kind)
+  if (model) return `Current week (${model})`
   return kind.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase())
 }
 
@@ -203,7 +309,7 @@ function shortTitle(kind: string): string {
   if (kind === 'five_hour') return 'Session'
   if (kind === 'seven_day') return 'Week'
   if (kind === 'spend_limit') return 'Spend'
-  return limitTitle(kind).slice(0, 8)
+  return limitedModel(kind) ?? limitTitle(kind).slice(0, 8)
 }
 
 const toLimits = (rateLimits: Limit[]): Limit[] =>
@@ -249,7 +355,7 @@ async function quietly($: EngineInterface, work: () => Promise<unknown>) {
     await work()
   } catch (error) {
     try {
-      $.ui.log(`usage-panel: ${error instanceof Error ? error.message : String(error)}`)
+      $.ui.log(`usagedial: ${error instanceof Error ? error.message : String(error)}`)
     } catch {}
   }
 }
@@ -267,6 +373,33 @@ async function change<T>($: EngineInterface, key: string, next: (old: T | undefi
     if (isSet) return wanted
   }
   throw new Error(`could not save ${key}: other sessions kept writing it`)
+}
+
+// Until 0.4.0 the mod was called usage-panel, and Claude Code keeps what a mod stores under
+// its name. The first run under the new one takes over what the old one had saved.
+async function bringOver($: EngineInterface) {
+  if ((await $.store.get(STORE_KEY)) !== undefined) return
+  const home = (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE'))
+  const folder = `${(await $.env.get('CLAUDE_CONFIG_DIR')) ?? `${home}/.claude`}/plugins/store`
+  let old: Record<string, unknown> | undefined
+  try {
+    // The new name at the old address holds the newer figures, where there are both.
+    const files = (await $.fs.list(folder)).map(f => f.name).filter(name => /^(usage-panel|usagedial)_claude-usage-panel-\w+\.json$/.test(name))
+    for (const name of files.sort().reverse()) {
+      const saved = JSON.parse(await $.fs.read(`${folder}/${name}`)) as Record<string, unknown>
+      if (typeof (saved[STORE_KEY] as Lifetime | undefined)?.costUsd !== 'number') continue
+      old = saved
+      break
+    }
+  } catch {
+    return
+  }
+  if (!old) return
+  // The totals last: until they are in, the next start tries again.
+  for (const key of [CREDITS_KEY, COUNTS_KEY, DETAILS_KEY, STORE_KEY]) {
+    const kept = old[key]
+    if (kept !== undefined) await change<unknown>($, key, mine => mine ?? kept)
+  }
 }
 
 // The first run's totals, seeded from baseline.json.
@@ -300,9 +433,10 @@ async function changeLifetime($: EngineInterface, next: (old: Lifetime) => Lifet
 // Adds to this session's counts and to the all-time totals. The session's own come
 // first, in memory, so the pane stays right even where the store cannot be written.
 // `loop` is whose turn has ended: its running figures give way to the turn's own total.
-async function count($: EngineInterface, add: Partial<Tokens> & { messages?: number; replies?: number }, last: Partial<SessionCounts> = {}, loop?: string) {
-  const plus = <T extends Tokens & { messages: number; replies: number }>(to: T): T => ({
+async function count($: EngineInterface, add: Partial<Tokens> & { messages?: number; replies?: number; code?: Code }, last: Partial<SessionCounts> = {}, loop?: string) {
+  const plus = <T extends Tokens & { messages: number; replies: number; code?: Code }>(to: T): T => ({
     ...plusTokens(to, add),
+    code: plusCode(to.code, add.code),
     messages: to.messages + (add.messages ?? 0),
     replies: to.replies + (add.replies ?? 0),
   })
@@ -353,11 +487,16 @@ async function loadCredits($: EngineInterface): Promise<Credits | null> {
 // were left. Just after a /clear or a resume a read can still answer the session
 // before, so nothing is carried over from a value with another session's id.
 async function openSession($: EngineInterface) {
+  await quietly($, () => bringOver($))
   const id = await $.session.id()
   const usage = await $.session.usage()
   const kept = (await $.store.get(COUNTS_KEY)) as Record<string, SessionCounts> | undefined
   const limits = toLimits(usage.rateLimits)
   const costUsd = usage.cost?.usd ?? 0
+  const isDetailed = (await $.store.get(DETAILS_KEY)) === true
+  await update($, view, v => ({ ...v, isDetailed }))
+  await quietly($, () => recordCost($, id, costUsd, limits))
+  // Last, since it is what tells `sync` that everything else is in.
   await update($, live, (l): Live => ({
     ...NO_COUNTS,
     // The same session is opened again by a reload, or by two events at once: then the
@@ -371,9 +510,6 @@ async function openSession($: EngineInterface) {
     costUsd,
     limits,
   }))
-  const isDetailed = (await $.store.get(DETAILS_KEY)) === true
-  await update($, view, v => ({ ...v, isDetailed }))
-  await recordCost($, id, costUsd, limits)
 }
 
 // Claude Code empties $.state at a /clear or a resume and starts no new session.start,
@@ -400,10 +536,11 @@ async function measure($: EngineInterface, usage: Pick<SessionUsage, 'context' |
 }
 
 // Once a second while someone can see the pane, and once a minute to be safe where a
-// surface does not say that it shows it. The field for the balance is left in peace.
+// surface does not say that it shows it. A balance being typed is left in peace.
 async function tick($: EngineInterface, isMinute: boolean) {
   const isSeen = isMinute || (await $.ui.panes()).some(pane => pane.id === PANE && pane.isShown)
-  if (!isSeen || (await read($, view)).isEditing) return
+  const { isEditing, isTyping } = await read($, view)
+  if (!isSeen || (!isMinute && (isEditing || isTyping))) return
   await measure($, await $.session.usage())
   const now = await $.clock.now()
   await update($, beat, () => now)
@@ -417,7 +554,15 @@ async function version($: EngineInterface): Promise<string> {
   }
 }
 
-// The pane's main figures as plain lines, for /usage-panel where no pane can be drawn.
+// "+120 −8 (TypeScript 100, Python 20)"
+function codeText(code: Code = {}): string {
+  const { added, removed } = linesOf(code)
+  if (added + removed === 0) return '0'
+  const names = Object.entries(code).sort((a, b) => b[1].added - a[1].added).slice(0, 4)
+  return `+${short(added)} −${short(removed)} (${names.map(([name, n]) => `${name} ${short(n.added)}`).join(', ')})`
+}
+
+// The pane's main figures as plain lines, for /usagedial where no pane can be drawn.
 async function summary($: EngineInterface): Promise<string> {
   const kept = await read($, live)
   const s = soFar(kept, kept)
@@ -434,6 +579,7 @@ async function summary($: EngineInterface): Promise<string> {
   lines.push(
     `Cost (est.): ${usd(s.costUsd)} this session · ${usd(life.costUsd)} all time`,
     `Tokens: ${short(total(s))} this session · ${short(total(life))} all time`,
+    `Lines of code: ${codeText(s.code)} this session · ${codeText(life.code)} all time`,
     `Messages: ${s.messages} · Replies: ${s.replies} · Sessions: ${short(life.sessions)}`,
   )
   if (s.model !== '') lines.push(`Model: ${modelName(s.model)}`)
@@ -456,7 +602,7 @@ export const register: Register = on => {
 
     await quietly($, () =>
       $.command.register({
-        name: 'usage-panel',
+        name: 'usagedial',
         description: 'Open the usage stats pane, or set your usage-credit balance',
         argumentHint: '[credits <balance>]',
         // Runs while Claude is working too, instead of waiting for the turn to end.
@@ -472,7 +618,7 @@ export const register: Register = on => {
 
   // Opens the pane by itself only where it docks beside the conversation. Elsewhere (a
   // terminal without the fullscreen layout, tmux by default) it would take rows from the
-  // prompt at every start, so there it waits for /usage-panel. The site above the prompt is
+  // prompt at every start, so there it waits for /usagedial. The site above the prompt is
   // always drawn, and is where the layout is told; nothing of ours is drawn in it. A remote
   // surface may not say, and is left to place the pane as it can.
   let isOffered = false
@@ -513,10 +659,12 @@ export const register: Register = on => {
   })
 
   // Every answer is for the person alone: reading the usage should not add to it.
-  on('command.run', { command: 'usage-panel' }, async ($, e) => {
+  on('command.run', { command: 'usagedial' }, async ($, e) => {
     const answer = (text: string) => ({ text, isTextDisplayOnly: true as const })
     const args = e.args.trim()
     const balance = /^credits\s+(.+)$/i.exec(args)?.[1]
+    // Run just as the session starts, it waits until the figures are in.
+    await quietly($, () => sync($))
     try {
       if (balance !== undefined) {
         if (!(await setBalance($, balance))) return answer(`"${balance}" is not a balance. ${USAGE}`)
@@ -527,7 +675,7 @@ export const register: Register = on => {
         return answer(
           c
             ? `About ${usd(creditsLeft(c))} left (${usd(c.balanceUsd)} entered ${c.setAt.slice(0, 10)}, ${usd(c.spentUsd)} spent since).`
-            : 'No balance set. Copy it from Settings → Usage → Current balance: /usage-panel credits 12.78',
+            : 'No balance set. Copy it from Settings → Usage → Current balance: /usagedial credits 12.78',
         )
       }
     } catch (error) {
@@ -535,8 +683,7 @@ export const register: Register = on => {
     }
     if (args !== '') return answer(USAGE)
 
-    await quietly($, () => sync($))
-    let note = 'Usage pane opened.'
+    let note = 'Pane opened.'
     try {
       const opened = await $.ui.open({ id: PANE, title: TITLE })
       if (!opened.isPlaced) note = `The pane can't be shown here (${opened.reason}).`
@@ -546,7 +693,7 @@ export const register: Register = on => {
 
     // The figures always come as text too: a cloud session's page can count the pane as
     // placed and still not show it, and a -p run draws no panes at all.
-    return answer(`${await summary($)}\n\n${note} (usage-panel ${await version($)})`)
+    return answer(`${await summary($)}\n\n${note} (UsageDial ${await version($)})`)
   })
 
   on('prompt.submit', async ($, e, next) => {
@@ -560,6 +707,21 @@ export const register: Register = on => {
 
     return result
   })
+
+  // The lines Claude, or an agent of its, writes with its file tools. What a shell command
+  // writes comes with no count, and is not in it.
+  on('tool.call', { tool: ['Edit', 'Write', 'NotebookEdit'] }, async ($, e, next) => {
+    const ran = await next(e)
+    await quietly($, async () => {
+      if (ran.deny !== undefined || ran.isError) return
+      const written = writtenBy(e.tool, ran.result)
+      if (!written || written.added + written.removed === 0) return
+      await sync($)
+      await count($, { code: { [written.language]: { added: written.added, removed: written.removed } } })
+    })
+
+    return ran
+  }).catch(($, e, next) => next(e))
 
   // A long turn makes many requests; each one's tokens show as it ends, not at the turn's end.
   on('turn.step', async function* ($, e, next) {
@@ -604,7 +766,7 @@ export const register: Register = on => {
   // Drawn as Claude's own Usage page is: plain headings, dim captions, blue bars, and
   // color otherwise kept for what needs a look.
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button, Input } = $.ui.resolve(e)
+    const { Box, Text, Button, Input, Link } = $.ui.resolve(e)
     const Svg = e.surface === 'terminal' ? undefined : $.ui.resolve(e).Svg
     const isTerminal = e.surface === 'terminal'
     const kept = await read($, live)
@@ -646,7 +808,7 @@ export const register: Register = on => {
     )
 
     // Above the prompt, and as the desktop app's small widget, there is room for a few
-    // rows: what is worth a glance, with the rest in /usage-panel's text.
+    // rows: what is worth a glance, with the rest in /usagedial's text.
     if (e.props.placement === 'inline' || e.props.placement === 'widget') {
       const glance = (name: string, percent: number, label: string) => (
         <Box flexDirection="row" alignItems="center" gap={1} key={name}>
@@ -720,32 +882,42 @@ export const register: Register = on => {
       )
     }
 
-    const edit = (isOpen: boolean) => update($, view, v => ({ ...v, isEditing: isOpen, problem: undefined }))
-    const save = async (text: string) => {
-      try {
-        const isSaved = await setBalance($, text)
-        await update($, view, v => ({ ...v, isEditing: !isSaved, problem: isSaved ? undefined : 'Type an amount, such as 12.78.' }))
-      } catch (error) {
-        await update($, view, v => ({ ...v, problem: `Not saved: ${error instanceof Error ? error.message : String(error)}` }))
-      }
+    const edit = (isOpen: boolean) => update($, view, v => ({ ...v, isEditing: isOpen, isTyping: false, problem: undefined }))
+    const type = async (text: string) => {
+      if (((await read($, view)).isTyping ?? false) !== (text !== '')) await update($, view, v => ({ ...v, isTyping: text !== '' }))
     }
+    const save = async (text: string) => {
+      let wrong: string | undefined
+      try {
+        if (!(await setBalance($, text))) wrong = 'Type an amount, such as 12.78.'
+      } catch (error) {
+        wrong = `Not saved: ${error instanceof Error ? error.message : String(error)}`
+      }
+      await update($, view, v => ({ ...v, isEditing: wrong !== undefined && v.isEditing, isTyping: wrong !== undefined, problem: wrong }))
+    }
+    // The link opens Claude's own page with the figure; the field to type it in waits beneath.
+    const field = (link: string) => (
+      <Box flexDirection="column" rowGap={isTerminal ? 0 : 0.5}>
+        <Text>
+          <Link href={USAGE_PAGE}>{link}</Link>
+        </Text>
+        <Input key="balance" placeholder="12.78" submitLabel="save" onInput={text => type(text)} onSubmit={text => save(text)} />
+        {caption(problem ?? 'Type your current balance, then Enter.', problem && 'error')}
+      </Box>
+    )
     const balance = () => (
       <Box flexDirection="column" rowGap={isTerminal ? 0 : 0.5}>
         {heading('Usage credits', wallet ? usd(creditsLeft(wallet)) : undefined)}
-        {!isEditing && caption(wallet ? `Estimate · ${usd(wallet.spentUsd)} spent since ${day(wallet.setAt).replace(/,.*/, '')}` : 'Add your balance to track it here.')}
-        {isEditing && <Input key="balance" placeholder="12.78" submitLabel="save" autoFocus onSubmit={text => save(text)} />}
-        {isEditing && caption(problem ?? 'It is in Settings → Usage.', problem && 'error')}
-        <Box flexDirection="row">
-          {isEditing ? (
-            <Button key="cancel-balance" onPress={() => edit(false)}>
-              Cancel
+        {!wallet && field('Add balance ↗')}
+        {wallet && caption(`Estimate · ${usd(wallet.spentUsd)} spent since ${day(wallet.setAt).replace(/,.*/, '')}`)}
+        {wallet && isEditing && field('See your balance ↗')}
+        {wallet && (
+          <Box flexDirection="row">
+            <Button key={isEditing ? 'cancel-balance' : 'edit-balance'} onPress={() => edit(!isEditing)}>
+              {isEditing ? 'Cancel' : 'Update balance'}
             </Button>
-          ) : (
-            <Button key="edit-balance" onPress={() => edit(true)}>
-              {wallet ? 'Update balance' : 'Add balance'}
-            </Button>
-          )}
-        </Box>
+          </Box>
+        )}
       </Box>
     )
 
@@ -758,64 +930,92 @@ export const register: Register = on => {
       </Box>
     )
 
-    // The bar's colors are the table's dots, so that the table is its key.
-    const kinds = [
-      { label: 'Input', key: 'input', color: 'success' },
-      { label: 'Output', key: 'output', color: 'claude' },
-      { label: 'Cache read', key: 'cacheRead', color: 'suggestion' },
-      { label: 'Cache write', key: 'cacheWrite', color: 'merged' },
-    ] as const
+    // What makes up a figure: a bar in colors, and a table whose dots are the bar's key.
+    type Row = { label: string; color: string; session: number; all: number }
     const cell = (value: RenderChildren) => (
-      <Box width={isTerminal ? 10 : 8} flexShrink={0} justifyContent="flex-end">
+      <Box width={isTerminal ? 10 : 7} flexShrink={0} justifyContent="flex-end">
         {value}
       </Box>
     )
-    const tokens = () => {
+    const breakdown = (title: string, rows: Row[], sums: Omit<Row, 'color'>[]) => {
       const { height, track } = barStyle(0, isTerminal)
-      const widths = shares(kinds.map(k => s[k.key]))
+      const widths = shares(rows.map(r => (rows.some(one => one.session > 0) ? r.session : r.all)))
       return (
         <Box flexDirection="column">
           <Box flexDirection="row" justifyContent="space-between">
-            <Text weight="semibold">Tokens</Text>
+            <Text weight="semibold">{title}</Text>
             <Box flexDirection="row">
               {cell(caption('Session'))}
               {cell(caption('All time'))}
             </Box>
           </Box>
           <Box flexDirection="row" height={height} backgroundColor={track} marginY={isTerminal ? 0 : 0.5}>
-            {kinds.map((k, i) => widths[i]! > 0 && <Box key={k.key} width={`${widths[i]}%`} height={height} backgroundColor={k.color} />)}
+            {rows.map((r, i) => widths[i]! > 0 && <Box key={r.label} width={`${widths[i]}%`} height={height} backgroundColor={r.color} />)}
           </Box>
-          {kinds.map(k => (
-            <Box flexDirection="row" justifyContent="space-between" key={k.label}>
+          {rows.map(r => (
+            <Box flexDirection="row" justifyContent="space-between" key={`${r.label}-row`}>
               <Box flexDirection="row" gap={1}>
-                <Text color={k.color}>●</Text>
+                <Text color={r.color}>●</Text>
                 <Text dimColor wrap="truncate">
-                  {k.label}
+                  {r.label}
                 </Text>
               </Box>
               <Box flexDirection="row">
-                {cell(<Text tabular>{short(s[k.key])}</Text>)}
-                {cell(<Text tabular>{short(life[k.key])}</Text>)}
+                {cell(<Text tabular>{short(r.session)}</Text>)}
+                {cell(<Text tabular>{short(r.all)}</Text>)}
               </Box>
             </Box>
           ))}
-          <Box flexDirection="row" justifyContent="space-between">
-            <Text weight="semibold">Total</Text>
-            <Box flexDirection="row">
-              {cell(
-                <Text weight="semibold" tabular>
-                  {short(total(s))}
-                </Text>,
-              )}
-              {cell(
-                <Text weight="semibold" tabular>
-                  {short(total(life))}
-                </Text>,
-              )}
+          {sums.map(sum => (
+            <Box flexDirection="row" justifyContent="space-between" key={`${sum.label}-sum`}>
+              <Text weight="semibold">{sum.label}</Text>
+              <Box flexDirection="row">
+                {[sum.session, sum.all].map(n =>
+                  cell(
+                    <Text weight="semibold" tabular>
+                      {short(n)}
+                    </Text>,
+                  ),
+                )}
+              </Box>
             </Box>
-          </Box>
+          ))}
         </Box>
       )
+    }
+
+    const tokens = () =>
+      breakdown(
+        'Tokens',
+        [
+          { label: 'Input', color: 'success', session: s.input, all: life.input },
+          { label: 'Output', color: 'claude', session: s.output, all: life.output },
+          { label: 'Cache read', color: 'suggestion', session: s.cacheRead, all: life.cacheRead },
+          { label: 'Cache write', color: 'merged', session: s.cacheWrite, all: life.cacheWrite },
+        ],
+        [{ label: 'Total', session: total(s), all: total(life) }],
+      )
+
+    // The languages most written, all time; past five, the rest go together.
+    const code = () => {
+      const names = Object.keys(life.code ?? {}).sort((a, b) => life.code![b]!.added - life.code![a]!.added)
+      if (names.length === 0) {
+        return (
+          <Box flexDirection="column">
+            {heading('Lines of code')}
+            {caption('None written yet.')}
+          </Box>
+        )
+      }
+      const top = names.length > 6 ? names.slice(0, 5) : names
+      const rest = names.slice(top.length)
+      const added = (of: Code | undefined, which: string[]) => which.reduce((sum, name) => sum + (of?.[name]?.added ?? 0), 0)
+      const rows = top.map(name => ({ label: name, color: LANGUAGES[name]?.color ?? 'inactive', session: added(s.code, [name]), all: added(life.code, [name]) }))
+      if (rest.length > 0) rows.push({ label: 'Other', color: 'inactive', session: added(s.code, rest), all: added(life.code, rest) })
+      return breakdown('Lines of code', rows, [
+        { label: 'Added', session: linesOf(s.code).added, all: linesOf(life.code).added },
+        { label: 'Removed', session: linesOf(s.code).removed, all: linesOf(life.code).removed },
+      ])
     }
 
     const costed = Object.keys(life.sessionCosts ?? {}).length
@@ -858,6 +1058,7 @@ export const register: Register = on => {
           {caption('Estimate at API rates, not your bill.')}
         </Box>
         {tokens()}
+        {code()}
         <Box flexDirection="column" rowGap={isTerminal ? 0 : 1}>
           <Box flexDirection="row">
             <Button key="details" plain dimColor onPress={toggle}>

@@ -1,6 +1,7 @@
 {
-  "name": "claude-usage-panel",
-  "description": "A Claude Code pane with live token usage, context window, cost and plan limits",
+  "name": "usagedial",
+  "description": "A live dial for your Claude usage: context window, plan limits, credits, cost, tokens and lines of code",
   "owner": { "name": "CatFlinger5000" },
-  "plugins": [{ "name": "usage-panel", "source": "./" }]
+  "plugins": [{ "name": "usagedial", "source": "./" }],
+  "renames": { "usage-panel": "usagedial" }
 }
