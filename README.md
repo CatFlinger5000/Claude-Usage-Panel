@@ -4,7 +4,7 @@
 
 A Claude Code mod that docks a live dial for your Claude usage beside the conversation: how full the context window is, your plan limits, credits, cost, tokens and lines of code, for the session you're in and across every session.
 
-![The Usage Dial pane as it starts, with circles, being customized, and expanded to the full window](assets/pane.png)
+![Usage Dial as a small widget, docked, with circles, being customized, and in the full window](assets/pane.png)
 
 *Drawn from the pane's own layout with sample figures.*
 
@@ -20,9 +20,9 @@ A Claude Code mod that docks a live dial for your Claude usage beside the conver
 
 **Customize**, at the top of the pane, sets how each widget looks: small, medium or large, and a bar or a circle. Your choices are kept for every session. The terminal can't draw circles, so there it sets the size only.
 
-The pane fits its room: one column beside the conversation, and up to four side by side when you expand it.
+The pane fits its room. The desktop app opens it as a small widget with the main figures at a glance. Expand it for everything else: one column beside the conversation, or up to four side by side in the full window.
 
-It is live: while the pane shows, the figures and countdowns move on every second, and tokens climb during a long reply rather than at its end.
+It is live: a new reading shows at once, cost and tokens climb every few seconds during a long reply, and countdowns move on every minute. When nothing has changed, nothing is redrawn.
 
 Lines of code are counted from the first session with version 0.4.0 or newer: what Claude's file tools write, and what its shell commands write where Claude Code reports it. That is in the project's git folder, and not in every kind of session. Commands that bring in existing code, such as `git pull` or switching branches, aren't counted, nor are Markdown, JSON and other text or data files.
 

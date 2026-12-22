@@ -58,10 +58,13 @@ export type View = {
   isDetailed: boolean
   /** Whether the field for the credit balance shows, and what was wrong with the last text in it. */
   isEditing: boolean
-  /** While the widgets are customized: the figures as they stood when that began. */
-  frozen?: { live: Live; lifetime: Lifetime; now: number }
+  /** Whether the widgets are being customized. The figures stand still meanwhile. */
+  isCustomizing?: boolean
   problem?: string
 }
+
+/** All the figures the pane draws, as they were at one time. */
+export type Shown = { live: Live; lifetime: Lifetime; credits: Credits | null; now: number }
 
 /** How one widget is drawn. */
 export type Look = { size?: 'small' | 'medium' | 'large'; shape?: 'bar' | 'ring' }
@@ -71,6 +74,6 @@ export type Looks = Record<string, Look>
 
 declare module 'claude-code' {
   interface PluginState {
-    'usage-dial': { live: Live; lifetime: Lifetime; credits: Credits | null; view: View; looks: Looks; beat: number }
+    'usage-dial': { live: Live; lifetime: Lifetime; credits: Credits | null; view: View; looks: Looks; shown: Shown | null }
   }
 }

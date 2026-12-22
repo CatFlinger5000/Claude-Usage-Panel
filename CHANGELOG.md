@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1
+
+- The pane is steady. It is redrawn only when a figure in it changes, not twice a second, and countdowns go by the minute.
+- Scrolling to the end of the pane no longer makes it jump.
+- The figures of the Tokens and Lines of code tables show in the desktop app again, with more room between the rows.
+- Where a limit is heading keeps to one short line, such as "Lasts ~2h 10m".
+- The desktop app opens the pane as a small widget, with circles for the context window and the limits.
+
 ## 0.4.0
 
 - The mod is now called Usage Dial, and its command is `/usage-dial`. Totals and the credit balance saved by Usage Panel come along; the README says how to move.

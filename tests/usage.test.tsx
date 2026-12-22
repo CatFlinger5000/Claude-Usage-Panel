@@ -6,7 +6,7 @@ import type { Lifetime } from '../types'
 const PANE = {
   plugin: 'usage-dial',
   component: 'Pane',
-  requestId: 'usage',
+  requestId: 'dial',
   props: { title: 'Usage Dial', isFocused: false, bodyColumns: 36, placement: 'dock', scroll: { offset: 0, bodyRows: 60 }, view: {} },
 } as const
 
@@ -101,7 +101,7 @@ function engine(on: On, { stored, files = {} }: { stored?: Record<string, unknow
     it.opened++
     return { value: it.canPlace ? { isPlaced: true as const } : { isPlaced: false as const, reason: 'no surface' } }
   })
-  on('ui.panes', () => ({ value: [{ id: 'usage', title: 'Usage Dial', isShown: it.isShown, isFocused: false, isPlaced: true }] }))
+  on('ui.panes', () => ({ value: [{ id: 'dial', title: 'Usage Dial', isShown: it.isShown, isFocused: false, isPlaced: true }] }))
   on('ui.log', (_$, e) => {
     it.logged.push(e.text)
     return { value: undefined }
@@ -191,16 +191,18 @@ test('while a balance is being typed the pane is not redrawn under it, and never
   const it = engine(on)
   it.isShown = true
   await $.session.start(START)
-  await it.clock.advance(1000)
-  const beat = () => it.state.get('beat').value as number
+  const drawn = () => it.state.get('shown').value.live.costUsd as number
+  const spend = async (usd: number, ms: number) => {
+    it.cost = usd
+    await it.clock.advance(ms)
+  }
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.input({ key: 'balance', text: '12', kind: 'change' })
-  const before = beat()
-  await it.clock.advance(5000)
-  expect(beat()).toBe(before)
+  await spend(1, 6000)
+  expect(drawn()).toBe(0)
   // Left there, or the pane closed, it goes on after a while.
   await it.clock.advance(6000)
-  expect(beat()).toBeGreaterThan(before)
+  expect(drawn()).toBe(1)
 
   // So it does at once when the balance is set another way, which closes the field.
   await $.command.run(run('credits 5'))
@@ -211,9 +213,8 @@ test('while a balance is being typed the pane is not redrawn under it, and never
   await $.command.run(run('credits 12.78'))
   await ui.redraw()
   expect(await ui.find({ type: 'Input' })).toBeUndefined()
-  const set = beat()
-  await it.clock.advance(1000)
-  expect(beat()).toBeGreaterThan(set)
+  await spend(2, 6000)
+  expect(drawn()).toBe(2)
   await ui.unmount()
 })
 
@@ -509,43 +510,107 @@ test('a limit says where it is heading, once there is enough of its window to go
   const reads = async (kind: string, percent: number, hoursLeft: number) => {
     await $.session.measure(measured(it, 1, [limit(kind, percent, new Date(NOW + hoursLeft * HOUR).toISOString())]))
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-    const texts = (await ui.findAll({ type: 'Text', text: /by reset|pace/i })).map(t => t.text)
+    const texts = (await ui.findAll({ type: 'Text', text: /by reset|Lasts/ })).map(t => t.text)
     await ui.unmount()
     return texts.join()
   }
   expect(await reads('five_hour', 20, 3)).toBe('~50% by reset')
   expect(await reads('seven_day', 62, 54)).toBe('~91% by reset')
-  expect(await reads('five_hour', 80, 3)).toBe('At this pace, used up in 30m')
+  expect(await reads('five_hour', 80, 3)).toBe('Lasts ~30m')
+  expect(await reads('five_hour', 50, 3)).toBe('Lasts ~2h')
+  // About as long as the window is no warning.
+  expect(await reads('five_hour', 41, 3)).toBe('~100% by reset')
   expect(await reads('five_hour', 3, 4.8)).toBe('')
   expect(await reads('five_hour', 100, 3)).toBe('')
   expect(await reads('spend_limit', 50, 3)).toBe('')
 })
 
-test('while the pane shows, its clocks and figures move on every second', async ($, on) => {
+test('the pane moves on by itself, and only when it has something new to say', async ($, on) => {
   const it = engine(on)
   it.isShown = true
   it.limits = [limit('five_hour', 40)]
   await $.session.start(START)
-  const shown = async (text: string) => {
+  const at = () => it.state.get('shown').version as number
+  const reads = async (text: string) => {
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
     const found = await ui.find({ type: 'Text', text })
     await ui.unmount()
     return found !== undefined
   }
+  // Nothing happens: the app is asked to draw once a minute, for the countdown.
+  const first = at()
+  await it.clock.advance(59_000)
+  expect(at()).toBe(first)
   await it.clock.advance(1000)
-  expect(await shown('Resets in 59m 59s')).toBe(true)
-  it.cost = 3
-  await it.clock.advance(1000)
-  expect(await shown('Resets in 59m 58s')).toBe(true)
-  expect(await shown('$3.00')).toBe(true)
+  expect(at()).toBe(first + 1)
+  expect(await reads('Resets in 59m')).toBe(true)
+
+  // Claude works, and its cost climbs all the time: every few seconds. Not for less than a cent.
+  it.cost = 0.001
+  await it.clock.advance(10_000)
+  expect(at()).toBe(first + 1)
+  for (let second = 1; second <= 20; second++) {
+    it.cost = second
+    await it.clock.advance(1000)
+  }
+  expect(at()).toBeLessThanOrEqual(first + 6)
+  expect(at()).toBeGreaterThanOrEqual(first + 4)
+
+  // A reply that ends shows at once.
+  await $.turn.complete(turn('claude-opus-5-5'))
+  expect(await reads('$20.00')).toBe(true)
 
   // Hidden, it rests until the minute.
   it.isShown = false
-  it.cost = 4
+  it.cost = 40
   await it.clock.advance(5000)
-  expect(await shown('$3.00')).toBe(true)
+  expect(await reads('$40.00')).toBe(false)
   await it.clock.advance(60_000)
-  expect(await shown('$4.00')).toBe(true)
+  expect(await reads('$40.00')).toBe(true)
+})
+
+test('asked again at each step of a scroll, the pane answers the same, and a move of no rows asks for none', async ($, on) => {
+  const it = engine(on)
+  const moves: number[] = []
+  on('ui.scroll', ($, e) => {
+    moves.push(e.by)
+    return {}
+  })
+  it.limits = [limit('five_hour', 40), limit('seven_day', 62, new Date(NOW + 54 * HOUR).toISOString())]
+  await $.session.start(START)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const drawn = JSON.stringify(await ui.drawn())
+  for (let offset = 1; offset < 6; offset++) {
+    it.cost += 1
+    await it.clock.advance(700)
+    await ui.redraw({ ...PANE.props, scroll: { offset, bodyRows: 40 } } as any)
+    expect(JSON.stringify(await ui.drawn())).toBe(drawn)
+  }
+  await ui.unmount()
+})
+
+// The desktop app left out what was nested eight deep: every figure of the tables.
+test('nothing the pane draws is nested deeper than the desktop app draws', async ($, on) => {
+  const code = { TypeScript: { added: 166, removed: 96 } }
+  const it = engine(on, { stored: { isDetailed: true, lifetime: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, messages: 0, replies: 0, sessions: 0, costUsd: 0, since: '2026-01-01T00:00:00Z', sessionCosts: {}, code } } })
+  await $.session.start(START)
+  await $.command.run(run('credits 5'))
+  await $.session.measure(measured(it, 1, [limit('five_hour', 80), limit('seven_day', 62)]))
+  await $.turn.complete(turn('claude-opus-5-5'))
+  type Node = string | { type: string; children?: Node[] }
+  const depth = (node: Node): number => (typeof node === 'string' ? 0 : 1 + Math.max(0, ...(node.children ?? []).map(depth)))
+  for (const placement of ['dock', 'full', 'widget'] as const)
+    for (const isCustomizing of [false, true]) {
+      const ui = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, placement, bodyColumns: placement === 'full' ? 200 : 30 } })
+      const button = await ui.find({ key: isCustomizing ? 'customize' : 'done' })
+      if (button) {
+        await ui.press({ key: isCustomizing ? 'customize' : 'done' })
+        await ui.redraw()
+      }
+      expect(depth((await ui.drawn()) as Node)).toBeLessThanOrEqual(6)
+      if (placement !== 'widget') expect((await ui.findAll({ type: 'Text', text: '166' })).length).toBe(2)
+      await ui.unmount()
+    }
 })
 
 test("a running turn's tokens show step by step, and count once when it ends", async ($, on) => {
@@ -703,13 +768,30 @@ test('above the prompt and as a widget, the pane is a few rows', async ($, on) =
   await $.command.run(run('credits 5'))
   await $.session.measure(measured(it, 2, [limit('five_hour', 40), limit('seven_day', 91.5), limit('spend_limit', 130)]))
 
-  for (const [surface, placement] of [['terminal', 'inline'], ['desktop', 'widget']] as const) {
-    const ui = await $.ui.mount({ ...PANE, surface, props: { ...PANE.props, placement } })
-    for (const text of ['Context', '25%', 'Session', '40% · 1h 0m', 'Week', '91.5%', 'Spend', '130%', '$2.00 · $2.00 all time', '$5.00'])
-      expect(await ui.find({ type: 'Text', text })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'Cache read' })).toBeUndefined()
-    await ui.unmount()
-  }
+  const inline = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, placement: 'inline' } })
+  for (const text of ['Context', '25%', 'Session', '40% · 1h 0m', 'Week', '91.5%', 'Spend', '130%', '$2.00 · $2.00 all time', '$5.00'])
+    expect(await inline.find({ type: 'Text', text })).toBeDefined()
+  expect(await inline.find({ type: 'Text', text: 'Cache read' })).toBeUndefined()
+  await inline.unmount()
+
+  const glance = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, placement: 'widget' } })
+  for (const text of ['Context', '25%', 'Session', '40%', '1h 0m', 'Week', '91.5%', 'Spend', '130%', '$2.00', 'All time', '$5.00'])
+    expect(await glance.find({ type: 'Text', text })).toBeDefined()
+  expect((await glance.findAll({ type: 'Svg' })).length).toBe(4)
+  // A press may not reach a widget, so it offers none.
+  expect(await glance.find({ type: 'Button' })).toBeUndefined()
+  expect(await glance.find({ type: 'Text', text: 'Cache read' })).toBeUndefined()
+  await glance.unmount()
+})
+
+test('the widget draws bars once every gauge was turned into one', async ($, on) => {
+  const it = engine(on, { stored: { looks: { context: { size: 'medium', shape: 'bar' } } } })
+  await $.session.start(START)
+  await $.session.measure(measured(it, 2, [limit('five_hour', 40)]))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, placement: 'widget' } })
+  expect(await ui.find({ type: 'Svg' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: '40% · 1h 0m' })).toBeDefined()
+  await ui.unmount()
 })
 
 test("the command's answers stay out of the conversation Claude reads", async ($, on) => {
@@ -894,7 +976,7 @@ test('a store that cannot be written costs the totals, not the session figures o
 })
 
 test('/usage-dial says why where no surface can draw the pane', async ($, on) => {
-  on('ui.open', { id: 'usage' }, () => ({ value: { isPlaced: false, reason: 'no surface places panes' } }))
+  on('ui.open', { id: 'dial' }, () => ({ value: { isPlaced: false, reason: 'no surface places panes' } }))
   engine(on)
   await $.session.start(START)
   await $.turn.complete(turn('claude-opus-5-5'))
