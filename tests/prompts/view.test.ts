@@ -115,7 +115,7 @@ for (const surface of SURFACES) {
       expect(await names()).toEqual(['look', 'clean-up', 'explain'])
       await ui.select({ key: 'sort', value: 'most' })
       expect(so.kept.get('prefs')?.value).toMatchObject({ sort: 'most' })
-      await ui.select({ key: 'tag', value: 'style' })
+      await ui.press({ key: 'tag:style' })
       expect(await names()).toEqual(['clean-up'])
       await ui.press({ key: 'clear' })
       await type('search', 'tidy')
@@ -220,8 +220,11 @@ for (const surface of SURFACES) {
     test('the form asks, keeps to its choices and fills', async ($, on) => {
       const { so, ui, type, enter, has, names } = await open($, on, surface)
       await ui.press({ key: 'use:explain' })
-      expect((await ui.find({ type: 'Input', text: '' }))?.props['label']).toBe('what')
-      expect(await has(/^Explain \{\{what\}\} in/)).toBe(true)
+      // A field has its name above it, or in a terminal before it.
+      const what = await ui.find({ type: 'Input' })
+      expect(what?.props['label']).toBe(surface === 'terminal' ? 'what' : undefined)
+      if (surface !== 'terminal') expect(await has('what')).toBe(true)
+      expect(await has('Explain what in tone words, size.')).toBe(true)
       await ui.press({ key: 'insert' })
       expect(await has('Still empty: what')).toBe(true)
       const size = (await ui.find({ type: 'Select' }))?.key ?? ''
@@ -332,13 +335,12 @@ test('a long list has pages', async ($, on) => {
   const { ui, names, type, has } = await open($, on, 'desktop', {
     library: { ...LIBRARY, prompts },
   })
-  expect((await names()).length).toBe(20)
-  await ui.press({ key: 'after' })
-  await ui.press({ key: 'after' })
+  expect((await names()).length).toBe(10)
+  for (let page = 1; page < 5; page++) await ui.press({ key: 'after' })
   expect(await names()).toEqual(['p40', 'p41', 'p42', 'p43', 'p44'])
   expect(await ui.find({ key: 'after' })).toBeUndefined()
   await ui.press({ key: 'before' })
-  expect(await has('Page 2 of 3')).toBe(true)
+  expect(await has('Page 4 of 5')).toBe(true)
   await type('search', 'p4')
   expect((await names())[0]).toBe('p40')
   await ui.unmount()

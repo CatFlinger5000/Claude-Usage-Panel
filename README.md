@@ -52,7 +52,7 @@ Then use it any of these ways:
 | `/p-review src/app.ts` | The same; each prompt gets its own command |
 | `/p-send review src/app.ts` | It is sent right away |
 | `Before we merge: ;;clean-up` | `;;clean-up` is swapped for that prompt as you send the message |
-| **Prompts**, or `/prompts` | The page opens: search, press a prompt, fill in its blanks |
+| **Prompts**, or `/prompts` | The page opens: find one, press **Use**, fill in its blanks |
 | Right-click selected text (desktop app) | Save it as a prompt, or use a prompt on it |
 
 Short names work: `/p rev` finds `review` when nothing else starts that way. An empty library offers six starter prompts to try.
@@ -76,7 +76,8 @@ After a command, words fill the blanks in order. Use quotes for a value with spa
 
 ### On the page
 
-- **Search** by name, text or `#tag`, and sort by name, last used, most used or newest.
+- **Search** by name, text or `#tag`, and sort by name, last used, most used or newest. Each row tells what the list is sorted by, such as how often you used the prompt.
+- **Tags** have a color each. Press one to see its prompts. The bar above them shows which kinds you use most, as the bars on the usage page do for tokens and code.
 - **Pin** prompts to the top. A setting puts the pinned ones above the message box as buttons.
 - **History** keeps up to 10 earlier versions of a prompt's text, fewer when they are very long. Bring one back with a press.
 - **Trash** keeps the last 50 prompts you deleted, for up to 30 days.

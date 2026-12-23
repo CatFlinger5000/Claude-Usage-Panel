@@ -58,6 +58,30 @@ export async function focusOnKey($: EngineInterface, key: string): Promise<void>
   await $.ui.focus({ requestId, key })
 }
 
+const BAR_HEIGHT = { small: 0.2, medium: 0.3, large: 0.8 }
+
+// A bar as each surface draws one: a full row in the terminal, in the colors of Claude's own
+// usage bar there; a thin line in an app, in the theme colors every surface has.
+export function barStyle(percent: number, isTerminal: boolean, size: keyof typeof BAR_HEIGHT = 'medium') {
+  const calm = isTerminal ? 'rate_limit_fill' : 'suggestion'
+  return {
+    height: isTerminal ? (size === 'large' ? 2 : 1) : BAR_HEIGHT[size],
+    track: isTerminal ? 'rate_limit_empty' : 'promptBorder',
+    fill: percent >= 90 ? 'error' : percent >= 75 ? 'warning' : calm,
+  }
+}
+
+// Whole-percent widths that fill a bar: every part that is not nothing shows, and the
+// largest gives up the room for it.
+export function shares(parts: number[]): number[] {
+  const sum = parts.reduce((a, b) => a + b, 0)
+  if (sum <= 0) return parts.map(() => 0)
+  const widths = parts.map(n => (n > 0 ? Math.max(1, Math.round((n / sum) * 100)) : 0))
+  const largest = widths.indexOf(Math.max(...widths))
+  widths[largest]! += 100 - widths.reduce((a, b) => a + b, 0)
+  return widths
+}
+
 // The words every page is written in: plain headings with a figure or a button at their right,
 // and dim captions.
 export function look($: EngineInterface, e: Site) {
@@ -95,6 +119,13 @@ export function look($: EngineInterface, e: Site) {
     /** Between one part of a page and the next, and between the lines of one. */
     apart: isTerminal ? 1 : 2,
     near: isTerminal ? 0 : 0.5,
+    /**
+     * Between rows that hold buttons. An app draws each of those half as tall again as a line
+     * of text, `plain` or not, so rows that would do for text stand on top of each other.
+     */
+    loose: isTerminal ? 0 : 1,
+    /** What the desktop app puts around the words of a plain button, taken back at an edge. */
+    flush: e.surface === 'desktop' ? -0.5 : 0,
   }
 }
 
@@ -104,31 +135,26 @@ export function header(
   e: Site,
   page: Page,
   turn: (to: Page | null) => Promise<void>,
-  { left, right }: { left?: RenderChildren; right?: RenderChildren } = {},
+  { left, right, below = 0 }: { left?: RenderChildren; right?: RenderChildren; below?: number } = {},
 ) {
-  const { Box, Text, Button, isWide } = look($, e)
+  const { Box, Text, Button, isWide, flush } = look($, e)
   const isLine = e.component !== 'Pane'
   const pages = [
     { id: 'usage', name: 'Usage' },
     { id: 'prompts', name: 'Prompts' },
   ] as const
   return (
-    <Box flexDirection="row" alignItems="center" justifyContent="space-between" gap={1} width={isWide ? '100%' : undefined} key="header">
-      <Box flexDirection="row" alignItems="center" columnGap={2}>
+    <Box flexDirection="row" alignItems="center" justifyContent="space-between" gap={1} width={isWide ? '100%' : undefined} marginBottom={below} key="header">
+      <Box flexDirection="row" alignItems="center" columnGap={1} marginLeft={left ? 0 : flush} key="pages">
         {left ??
-          pages.map(({ id, name }) =>
-            id === page ? (
-              <Text weight="semibold" key={id}>
-                {name}
-              </Text>
-            ) : (
-              <Button key={`page-${id}`} plain dimColor onPress={() => turn(id)}>
-                {name}
-              </Button>
-            ),
-          )}
+          // Both are buttons, so that neither moves when the other is turned to.
+          pages.map(({ id, name }) => (
+            <Button key={`page-${id}`} label={name} plain dimColor={id !== page} onPress={() => turn(id)}>
+              {id === page ? <Text weight="semibold">{name}</Text> : name}
+            </Button>
+          ))}
       </Box>
-      <Box flexDirection="row" alignItems="center" columnGap={1}>
+      <Box flexDirection="row" alignItems="center" columnGap={1} marginRight={isLine || page === 'usage' ? flush : 0} key="acts">
         {right}
         {isLine && (
           <Button

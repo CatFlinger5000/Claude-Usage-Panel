@@ -4,7 +4,8 @@
 
 - The mod is now called **Info+ for Claude**, and its command is `/info`. Totals, the credit balance and the look of the widgets saved by Usage Dial come along; the README says how to move.
 - **Prompts**: everything Prompt Keeper did is in here now, in the same style. Save prompts with blanks, and use them from `/p`, a command of their own, `;;name` in a message, a right-click or the new Prompts page. What Prompt Keeper saved comes along too.
-- Usage and Prompts are two pages in one place: above the message box in the desktop app, or in the pane.
+- Usage and Prompts are two pages in one place, built from the same parts: above the message box in the desktop app, or in the pane.
+- On the usage page, the details open from the top where there is room, and fill the empty space instead of a column of their own.
 - In the desktop app a prompt you pick goes in the message box, and the line folds up again.
 - Needs Claude Code 2.1.339 or newer.
 

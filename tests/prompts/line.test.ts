@@ -217,3 +217,113 @@ test('a prompt put in a message counts as one message of the person', async ($, 
   await $.prompt.submit({ text: ';;explain', wait: false, origin: { kind: 'composer' } })
   expect((so.kept.get('lifetime')?.value as { messages: number }).messages).toBe(1)
 })
+
+test('buttons never stand right above or below something else', async ($, on) => {
+  // An app draws a button 28 pixels tall and a line of text 20, so rows that hold buttons
+  // need more between them than lines of text do.
+  type Node = string | { type: string; props?: Record<string, unknown>; children?: Node[] }
+  const holds = (node: Node): boolean =>
+    typeof node !== 'string' &&
+    (['Button', 'Input', 'Select'].includes(node.type) || (node.children ?? []).some(holds))
+  const tight: string[] = []
+  const look = (node: Node, path: string): void => {
+    if (typeof node === 'string' || node.type === 'Button') return
+    const { flexDirection, flexWrap, rowGap, gap, key } = node.props ?? {}
+    const children = (node.children ?? []).filter(each => typeof each !== 'string')
+    const at = `${path}/${String(key ?? node.type)}`
+    const isStacked = flexDirection === 'column' || flexWrap === 'wrap'
+    if (isStacked && children.length > 1 && children.some(holds) && Number(rowGap ?? gap ?? 0) < 0.5) tight.push(at)
+    for (const child of children) look(child, at)
+  }
+  const so = stage(on, {
+    library: { schema: 1, prompts: PROMPTS, trash: [{ prompt: one('gone', 'x'), deletedAt: NOW - 1000 }] },
+    prefs: { hasBar: true },
+  })
+  so.files.set(`${ROOT}/.claude/prompts/ship.md`, 'Ship {{it}}')
+  await begin($)
+  for (const bodyColumns of [45, 90, 200]) {
+    const ui = await $.ui.mount({ ...LINE, props: { ...LINE.props, bodyColumns } })
+    const check = async (view: string) => look((await ui.drawn()) as Node, `${bodyColumns} ${view}`)
+    await check('line')
+    await ui.press({ key: 'open-prompts' })
+    await check('list')
+    for (const key of ['new', 'transfer', 'settings', 'trash', 'shared:ship', 'use:explain', 'edit:clean-up']) {
+      await ui.press({ key })
+      await check(key)
+      await ui.press({ key: 'page-prompts' })
+    }
+    await ui.press({ key: 'close' })
+    await ui.unmount()
+  }
+  expect(tight).toEqual([])
+})
+
+test('a press on a tag shows its prompts, and with many tags they are in a menu', async ($, on) => {
+  const tagged = Array.from({ length: 9 }, (_, at) => one(`p${at}`, 'x', { tags: [`t${at}`] }))
+  const so = stage(on, { prompts: tagged.slice(0, 3) })
+  await begin($)
+  const ui = await $.ui.mount({ ...LINE, props: { ...LINE.props, bodyColumns: 90 } })
+  const names = async () =>
+    (await ui.findAll({ type: 'Button' })).flatMap(each => (each.key?.startsWith('use:') ? [each.key.slice(4)] : []))
+  await ui.press({ key: 'open-prompts' })
+  await ui.press({ key: 'tag:t1' })
+  expect(await names()).toEqual(['p1'])
+  expect(await ui.find({ text: '1 of 3' })).toBeDefined()
+  await ui.press({ key: 'tag:' })
+  expect(await names()).toEqual(['p0', 'p1', 'p2'])
+
+  so.kept.set('library', { value: { schema: 1, prompts: tagged, trash: [] }, version: 99 })
+  await begin($)
+  expect(await ui.find({ key: 'tag:t1' })).toBeUndefined()
+  await ui.select({ key: 'tag', value: 't8' })
+  expect(await names()).toEqual(['p8'])
+  await ui.press({ key: 'clear' })
+  expect((await names()).length).toBe(6)
+  await ui.unmount()
+})
+
+test('a row tells what the list is in the order of', async ($, on) => {
+  const DAY = 86_400_000
+  stage(on, {
+    prompts: [
+      one('often', 'x', { uses: 4, lastUsedAt: NOW - 2 * DAY, createdAt: NOW - 9 * DAY }),
+      one('never', 'x', { createdAt: NOW - 3 * DAY }),
+    ],
+  })
+  await begin($)
+  const ui = await $.ui.mount(LINE)
+  await ui.press({ key: 'open-prompts' })
+  expect(await ui.find({ text: '2 · 4 uses' })).toBeDefined()
+  await ui.select({ key: 'sort', value: 'recent' })
+  expect(await ui.find({ text: '2 days ago' })).toBeDefined()
+  expect(await ui.find({ text: 'not used yet' })).toBeDefined()
+  await ui.select({ key: 'sort', value: 'newest' })
+  expect(await ui.find({ text: '9 days ago' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the Prompts tab leads back to the list, and keeps what was typed', async ($, on) => {
+  stage(on, { prompts: PROMPTS })
+  await begin($)
+  const ui = await $.ui.mount(LINE)
+  await ui.press({ key: 'open-prompts' })
+  await ui.press({ key: 'edit:clean-up' })
+  const text = (await ui.findAll({ type: 'Input' })).find(each => each.key?.startsWith('text:'))?.key ?? ''
+  await ui.input({ key: text, text: 'Half a thought', kind: 'change' })
+  await ui.press({ key: 'page-prompts' })
+  expect(await ui.find({ text: 'Not saved: clean-up' })).toBeDefined()
+  await ui.press({ key: 'resume' })
+  expect((await ui.findAll({ type: 'Input' })).some(each => each.props['value'] === 'Half a thought')).toBe(true)
+  await ui.unmount()
+})
+
+test('starter prompts can be added one at a time', async ($, on) => {
+  const so = stage(on)
+  await begin($)
+  const ui = await $.ui.mount(LINE)
+  await ui.press({ key: 'open-prompts' })
+  await ui.press({ key: 'starter:fix-bug' })
+  expect((so.kept.get('library')?.value as { prompts: { name: string }[] }).prompts.map(own => own.name)).toEqual(['fix-bug'])
+  expect(await ui.find({ key: 'use:fix-bug' })).toBeDefined()
+  await ui.unmount()
+})

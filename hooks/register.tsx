@@ -2,13 +2,13 @@ import { atom, read, update } from 'claude-code'
 import type { BuiltinToolResults, EngineInterface, PromptOrigin, Register, RenderChildren, SessionUsage, TurnUsage } from 'claude-code'
 
 import type { Code, Credits, Lifetime, Limit, Lines, Live, Look, Looks, Page, SessionCounts, Shown, Tokens, View } from '../types'
-import { PANE, TITLE, getPlace, hasLine, header, isPaneShown, look, openPage, sawLine, setPlace } from './place'
+import { PANE, TITLE, barStyle, getPlace, hasLine, header, isPaneShown, look, openPage, sawLine, setPlace, shares } from './place'
 import type { Site } from './place'
 import { COMMANDS, runCommand, say, swapInline } from './prompts/commands'
 import { addCommands, bringPrompts, isOwnCommand, loadProject, reason, refresh } from './prompts/keep'
 import { getPrefs, setLastSent } from './prompts/state'
 import { setInteractive } from './prompts/use'
-import { drawMenu, drawPinned, drawPrompts } from './prompts/view'
+import { backToList, drawMenu, drawPinned, drawPrompts } from './prompts/view'
 import { savedAs } from './saved'
 
 // Keys in $.store, which every session shares.
@@ -71,7 +71,6 @@ const shown = atom({ plugin: 'info-plus', key: 'shown' } as const, null as Shown
 const looks = atom({ plugin: 'info-plus', key: 'looks' } as const, {} as Looks)
 
 const SIZES = ['small', 'medium', 'large'] as const
-const BAR_HEIGHT = { small: 0.2, medium: 0.3, large: 0.8 }
 const RING_WIDTH = { small: 36, medium: 56, large: 104 }
 const PIE_WIDTH = { small: 56, medium: 88, large: 136 }
 
@@ -234,17 +233,6 @@ function usd(n: number): string {
   return n > 0 && n < 0.01 ? '<$0.01' : `$${n.toFixed(2)}`
 }
 
-// A bar as each surface draws one: a full row in the terminal, in the colors of Claude's own
-// usage bar there; a thin line in an app, in the theme colors every surface has.
-function barStyle(percent: number, isTerminal: boolean, size: keyof typeof BAR_HEIGHT = 'medium') {
-  const calm = isTerminal ? 'rate_limit_fill' : 'suggestion'
-  return {
-    height: isTerminal ? (size === 'large' ? 2 : 1) : BAR_HEIGHT[size],
-    track: isTerminal ? 'rate_limit_empty' : 'promptBorder',
-    fill: percent >= 90 ? 'error' : percent >= 75 ? 'warning' : calm,
-  }
-}
-
 // How full something is, as the ring an app draws. It has no animation, which would start
 // over whenever the app draws the pane again. A drawing cannot follow the
 // app's theme, so its colors are ones that read on a light and a dark background alike.
@@ -279,17 +267,6 @@ function pieSvg(parts: { color: string; percent: number }[]): string {
     '<svg xmlns="http://www.w3.org/2000/svg" width="88" height="88" viewBox="0 0 64 64">' +
     `<circle cx="32" cy="32" r="${r}" fill="none" stroke="#808080" stroke-opacity=".28" stroke-width="14"/>${arcs.join('')}</svg>`
   )
-}
-
-// Whole-percent widths that fill a bar: every part that is not nothing shows, and the
-// largest gives up the room for it.
-function shares(parts: number[]): number[] {
-  const sum = parts.reduce((a, b) => a + b, 0)
-  if (sum <= 0) return parts.map(() => 0)
-  const widths = parts.map(n => (n > 0 ? Math.max(1, Math.round((n / sum) * 100)) : 0))
-  const largest = widths.indexOf(Math.max(...widths))
-  widths[largest]! += 100 - widths.reduce((a, b) => a + b, 0)
-  return widths
 }
 
 function duration(ms: number): string {
@@ -740,16 +717,17 @@ async function draw($: EngineInterface, e: Site) {
   if ((isLine ? line : pane) !== 'prompts' || (e.component === 'Pane' && e.props.placement === 'widget')) return drawUsage($, e, line !== null)
   // Nothing of the figures is read here, so that none that moves has a form drawn anew.
   const { Box, apart } = look($, e)
+  const { rows, right } = await drawPrompts($, e)
   return (
-    <Box flexDirection="column" paddingX={1} rowGap={apart}>
-      {header($, e, 'prompts', page => turn($, isLine, page))}
-      {await drawPrompts($, e)}
+    <Box flexDirection="column" paddingX={1} paddingY={isLine ? 0.5 : 0} rowGap={apart}>
+      {header($, e, 'prompts', page => (page === 'prompts' ? backToList($) : turn($, isLine, page)), { right })}
+      {rows}
     </Box>
   )
 }
 
 async function drawUsage($: EngineInterface, e: Site, isOpen: boolean) {
-  const { Box, Text, Button, Input, Link, heading, caption, isTerminal, isWide, abreast, width, apart } = look($, e)
+  const { Box, Text, Button, Input, Link, heading, caption, isTerminal, isWide, abreast, width, apart, flush } = look($, e)
   const seat = e.component === 'Pane' ? e.props.placement : 'line'
   const Svg = e.surface === 'terminal' ? undefined : $.ui.resolve(e).Svg
   const Client = e.surface === 'terminal' || e.surface === 'desktop' ? $.ui.resolve(e).Client : undefined
@@ -816,8 +794,10 @@ async function drawUsage($: EngineInterface, e: Site, isOpen: boolean) {
           ))}
         <Box flexGrow={1} />
         {bodyColumns >= 72 && caption(isUsedUp(s.limits, now) && wallet ? `${usd(creditsLeft(wallet))} credits left` : usd(s.costUsd))}
-        {open('usage', 'Usage')}
-        {open('prompts', 'Prompts')}
+        <Box flexDirection="row" alignItems="center" columnGap={1} flexShrink={0} marginRight={flush} key="open">
+          {open('usage', 'Usage')}
+          {open('prompts', 'Prompts')}
+        </Box>
       </Box>
     )
     if (!pinned) return line
@@ -1136,18 +1116,21 @@ async function drawUsage($: EngineInterface, e: Site, isOpen: boolean) {
   }
 
   const costed = Object.keys(life.sessionCosts ?? {}).length
-  const details = () => (
+  const details = [
+    s.model !== '' && row('Model', modelName(s.model)),
+    s.startedAt > 0 && row('Started', `${duration(now - s.startedAt)} ago`),
+    row('Your messages', `${s.messages} · ${short(life.messages)} all time`),
+    row('Claude replies', `${s.replies} · ${short(life.replies)} all time`),
+    row('Last reply', `${short(s.lastTurnTokens)} tokens`),
+    row('Sessions', short(life.sessions)),
+    s.costBefore !== undefined && s.replies > 0 && row('Cost per reply', usd(Math.max(0, s.costUsd - s.costBefore) / s.replies)),
+    costed > 0 && row('Cost per session', usd(life.costUsd / costed)),
+    life.costSince && row('Costs since', day(life.costSince)),
+    versionText !== '' && row('Version', versionText),
+  ].filter(Boolean)
+  const table = (rows: RenderChildren[]) => (
     <Box flexDirection="column" rowGap={isTerminal ? 0 : 0.5} key="figures">
-      {s.model !== '' && row('Model', modelName(s.model))}
-      {s.startedAt > 0 && row('Started', `${duration(now - s.startedAt)} ago`)}
-      {row('Your messages', `${s.messages} · ${short(life.messages)} all time`)}
-      {row('Claude replies', `${s.replies} · ${short(life.replies)} all time`)}
-      {row('Last reply', `${short(s.lastTurnTokens)} tokens`)}
-      {row('Sessions', short(life.sessions))}
-      {s.costBefore !== undefined && s.replies > 0 && row('Cost per reply', usd(Math.max(0, s.costUsd - s.costBefore) / s.replies))}
-      {costed > 0 && row('Cost per session', usd(life.costUsd / costed))}
-      {life.costSince && row('Costs since', day(life.costSince))}
-      {versionText !== '' && row('Version', versionText)}
+      {rows}
     </Box>
   )
   const toggleDetails = async () => {
@@ -1186,14 +1169,11 @@ async function drawUsage($: EngineInterface, e: Site, isOpen: boolean) {
     ),
     ...s.limits.map(limit),
   ]
-  const more = [
-    <Box flexDirection="row" key="toggle">
-      <Button key="details" plain dimColor onPress={toggleDetails}>
-        {isDetailed ? 'Hide details' : 'Show details'}
-      </Button>
-    </Box>,
-    isDetailed && details(),
-  ]
+  const toggle = (
+    <Button key="details" plain dimColor onPress={toggleDetails}>
+      {isDetailed ? 'Hide details' : 'Show details'}
+    </Button>
+  )
   const top = header($, e, 'usage', page => turn($, e.component !== 'Pane', page), {
     left: isCustomizing
       ? [
@@ -1205,11 +1185,14 @@ async function drawUsage($: EngineInterface, e: Site, isOpen: boolean) {
           </Button>,
         ]
       : undefined,
-    right: !isCustomizing && (
+    right: !isCustomizing && [
+      isWide && toggle,
       <Button key="customize" plain dimColor onPress={() => customize(true)}>
         Customize
-      </Button>
-    ),
+      </Button>,
+    ],
+    // As far from what follows as on the prompts page.
+    below: isWide && !isTerminal && !isCustomizing ? 1 : 0,
   })
   const settings = isCustomizing && (
     <Box flexDirection="row" flexWrap="wrap" columnGap={4} rowGap={isTerminal ? 0 : 0.5} width={isWide ? '100%' : undefined} marginBottom={isWide ? apart : 0} key="looks">
@@ -1224,22 +1207,37 @@ async function drawUsage($: EngineInterface, e: Site, isOpen: boolean) {
 
   if (!isWide)
     return (
-      <Box flexDirection="column" paddingX={1} rowGap={apart}>
-        {[top, settings, ...limits, balance(), cost(), tokens(), code(), ...more]}
+      <Box flexDirection="column" paddingX={1} paddingY={seat === 'line' ? 0.5 : 0} rowGap={apart}>
+        {[
+          top,
+          settings,
+          ...limits,
+          balance(),
+          cost(),
+          tokens(),
+          code(),
+          <Box flexDirection="row" marginLeft={flush} key="toggle">
+            {toggle}
+          </Box>,
+          isDetailed && table(details),
+        ]}
       </Box>
     )
 
+  const half = Math.ceil(details.length / 2)
   // The empty ones at the end keep a last column from stretching over the whole width.
   return (
-    <Box flexDirection="row" flexWrap="wrap" paddingX={1} columnGap={4} rowGap={isTerminal ? 0 : 1}>
+    <Box flexDirection="row" flexWrap="wrap" paddingX={1} paddingY={seat === 'line' ? 0.5 : 0} columnGap={4} rowGap={isTerminal ? 0 : 1}>
       {[
         top,
         settings,
         column('limits', limits),
-        column('money', [balance(), cost()]),
-        // Two abreast, the tables stand side by side rather than in one tall column.
-        ...(abreast === 2 ? [column('tokens-only', [tokens()]), column('code-only', [code()])] : [column('counts', [tokens(), code()])]),
-        column('details', more),
+        // There is room below the cost where the columns are not in pairs, so that nothing moves
+        // when the details are opened; two abreast, they are two halves below everything.
+        column('money', [balance(), cost(), isDetailed && abreast > 2 && table(details)]),
+        // The tables stand side by side rather than in one tall column, but for a third column.
+        ...(abreast === 3 ? [column('counts', [tokens(), code()])] : [column('tokens-only', [tokens()]), column('code-only', [code()])]),
+        ...(isDetailed && abreast === 2 ? [column('details-1', table(details.slice(0, half))), column('details-2', table(details.slice(half)))] : []),
         ...[1, 2, 3].map(n => <Box width={width} flexGrow={1} flexShrink={1} key={`room-${n}`} />),
       ]}
     </Box>
