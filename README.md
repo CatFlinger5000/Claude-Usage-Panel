@@ -1,14 +1,20 @@
-<img src=".claude-plugin/icon.svg" width="72" alt="Usage Dial icon">
+<img src=".claude-plugin/icon.svg" width="72" alt="Info+ icon">
 
-# Usage Dial
+# Info+ for Claude
 
-A Claude Code mod that docks a live dial for your Claude usage beside the conversation: how full the context window is, your plan limits, credits, cost, tokens and lines of code, for the session you're in and across every session.
+A Claude Code mod that puts two things a press away, in one quiet line above the message box: your **usage**, live, and the **prompts** you type again and again.
 
-![Usage Dial as a small widget, docked, with circles, being customized, and in the full window](assets/pane.png)
+![Info+ as a line above the message box, with the Prompts page and the Usage page open](assets/pane.png)
 
-*Drawn from the pane's own layout with sample figures.*
+*Drawn from the mod's own layout with sample figures.*
 
-## What it shows
+It used to be two mods, Usage Dial and Prompt Keeper. Have one of them? See [Moving from Usage Dial or Prompt Keeper](#moving-from-usage-dial-or-prompt-keeper).
+
+**In the desktop app** it is one line above the message box: context, session and week with their circles, and the cost. **Usage** and **Prompts** open in the same place, and **Close** folds them up again. Pick a prompt and it goes in the message box, and the line folds up by itself. If you'd rather have a page beside the conversation, **Side panel** puts it there, under a tab that the app labels as a plugin's.
+
+**In a terminal** it is a pane beside the conversation, with both pages at its top. A pane fits its room: one column when docked, or up to four side by side in the full window.
+
+## Usage
 
 - **Context window**: how full it is, and the tokens used.
 - **Plan usage**: your current-session (5-hour) and weekly limits, when each resets, and where each is heading at the pace so far. It warns you when a limit would run out before it resets.
@@ -16,61 +22,134 @@ A Claude Code mod that docks a live dial for your Claude usage beside the conver
 - **Cost**: this session and all time. These are Claude Code's own estimates at API rates, not a bill.
 - **Tokens**: input, output, cache read and cache write, for this session and all time.
 - **Lines of code**: what Claude added and removed, by language (JavaScript, Python and about 30 more), for this session and all time.
-- **Details**, behind a button: the model, when the session started, your messages, Claude's replies, sessions, the average cost per reply and per session, and the version of Usage Dial.
+- **Details**, behind a button: the model, when the session started, your messages, Claude's replies, sessions, the average cost per reply and per session, and the version of Info+.
 
-**Customize**, at the top of the pane, sets how each widget looks: small, medium or large, and a bar or a circle. Your choices are kept for every session. The terminal can't draw circles, so there it sets the size only.
+**Customize**, at the top of the page, sets how each widget looks: small, medium or large, and a bar or a circle. Your choices are kept for every session. The terminal can't draw circles, so there it sets the size only.
 
-**In the desktop app** it is one quiet line above the message box: context, session and week with their circles, and the cost. **Usage** opens everything in the same place, and **Close** folds it up again. If you'd rather have it beside the conversation, **Side panel** in the opened view puts it there, under a tab that the app labels as a plugin's.
-
-**In a terminal** it is a pane beside the conversation. A pane fits its room: one column when docked, or up to four side by side in the full window.
-
-It is live: every figure is checked once a second and shows as soon as it changes, and the time until a limit resets counts down by the second. When nothing else has changed, only the countdown is redrawn; where the app can't draw it by itself, the pane is redrawn with it. The figures wait while you scroll. In the small widget, in VS Code and in the mobile apps, that time goes by the minute.
+It is live: every figure is checked once a second and shows as soon as it changes, and the time until a limit resets counts down by the second. When nothing else has changed, only the countdown is redrawn; where the app can't draw it by itself, the page is redrawn with it. The figures wait while you scroll. In the small widget, in VS Code and in the mobile apps, that time goes by the minute.
 
 Claude Code learns how much of a plan limit is used from Claude's replies. So between replies those percentages stand still, and what you use in another chat shows after the next reply in this one.
 
-Lines of code are counted from the first session with version 0.4.0 or newer: what Claude's file tools write, and what its shell commands write where Claude Code reports it. That is in the project's git folder, and not in every kind of session. Commands that bring in existing code, such as `git pull` or switching branches, aren't counted, nor are Markdown, JSON and other text or data files.
+Lines of code are counted from the first session with the mod (or with Usage Dial 0.4.0 or newer): what Claude's file tools write, and what its shell commands write where Claude Code reports it. That is in the project's git folder, and not in every kind of session. Commands that bring in existing code, such as `git pull` or switching branches, aren't counted, nor are Markdown, JSON and other text or data files.
 
-Claude Code gives mods the session limit and the weekly limit for all models, but not a weekly limit for one model, such as Fable. If it starts to, the pane shows that limit under its own name.
+Claude Code gives mods the session limit and the weekly limit for all models, but not a weekly limit for one model, such as Fable. If it starts to, the page shows that limit under its own name.
 
 Subagent tokens are counted in the totals but not as replies. `/clear` starts a new session; a resumed session carries on from its own counts.
 
-## Install
+## Prompts
 
-Needs Claude Code 2.1.333 or newer (`claude --version`).
+Save a prompt under a short name, and leave blanks in it for the parts that change:
 
-**Do you have Usage Panel?** That is what Usage Dial was called before version 0.4.0. Close your other Claude Code sessions and remove the old copy first, or the install below won't find the new name:
-
-```bash
-claude plugin marketplace remove claude-usage-panel
+```
+/p-save review #quality Review {{file}} for bugs. List the worst first.
 ```
 
-It warns that saved data goes too. Your totals and balance are kept all the same, and Usage Dial takes them over the first time it runs.
+Then use it any of these ways:
+
+| You do | What happens |
+| --- | --- |
+| `/p review src/app.ts` | The prompt goes in the message box with the blank filled, ready to change or send |
+| `/p-review src/app.ts` | The same; each prompt gets its own command |
+| `/p-send review src/app.ts` | It is sent right away |
+| `Before we merge: ;;clean-up` | `;;clean-up` is swapped for that prompt as you send the message |
+| **Prompts**, or `/prompts` | The page opens: search, press a prompt, fill in its blanks |
+| Right-click selected text (desktop app) | Save it as a prompt, or use a prompt on it |
+
+Short names work: `/p rev` finds `review` when nothing else starts that way. An empty library offers six starter prompts to try.
+
+### Blanks
+
+| Write | You get |
+| --- | --- |
+| `{{file}}` | A blank to fill in |
+| `{{file: path to the file}}` | The same, with a hint |
+| `{{tone=friendly}}` | A blank that is "friendly" if you leave it empty |
+| `{{size: small \| medium \| large}}` | A choice, starting on the first |
+| `{{prompt:style-rules}}` | Another of your saved prompts, put in here |
+| `{{cursor}}` | Where the caret goes in the message box |
+| `$ARGUMENTS` | All the text after the command, as in Claude Code's own command files |
+| `\{{` | Two braces, not a blank (`\\{{file}}` is a backslash and then a blank) |
+
+These fill themselves when they can: `{{date}}`, `{{time}}`, `{{folder}}`, `{{path}}`, `{{branch}}`, `{{selection}}` (the text you have selected), `{{draft}}` (what is in the message box) and `{{reply}}` (Claude's last answer).
+
+After a command, words fill the blanks in order. Use quotes for a value with spaces, or name the blank: `/p review file="my file.ts"`. Words that no blank takes go under the prompt.
+
+### On the page
+
+- **Search** by name, text or `#tag`, and sort by name, last used, most used or newest.
+- **Pin** prompts to the top. A setting puts the pinned ones above the message box as buttons.
+- **History** keeps up to 10 earlier versions of a prompt's text, fewer when they are very long. Bring one back with a press.
+- **Trash** keeps the last 50 prompts you deleted, for up to 30 days.
+- **Unsaved edits** wait at the top of the list if you open something else halfway.
+- **Improve with Claude** suggests a clearer wording. Nothing changes until you take it. It makes one request to a Sonnet model on your own account.
+
+### Share prompts with a project
+
+Put Markdown files in `.claude/prompts/` in a repository, and everyone who works on it with this mod sees them under **From this project**:
+
+```markdown
+---
+description: Get a release ready
+tags: [release]
+---
+
+Prepare release {{version}}. Update the changelog first.
+```
+
+The file's name is the prompt's name. A project's prompts only ever go in the message box, never straight to Claude, so you see the text first. `/p-export .claude/prompts` writes your own prompts in this form.
+
+### Good to know
+
+- A prompt that starts with `/` or `!`, or mentions an `@file`, goes in the message box even when you ask to send it. Claude Code only runs those when you press Enter yourself.
+- Lines like `` !`git status` `` in an imported command file don't run from a saved prompt. The import tells you when it finds one.
+- If another plugin already has a command such as `/p-review`, that one keeps it. `/p review` still works.
+- The 100 prompts you use most get a command of their own. Settings can limit that to pinned prompts, or turn it off.
+
+## Install
+
+Needs Claude Code 2.1.339 or newer (`claude --version`).
 
 At the prompt of a Claude Code terminal session, including a cloud session:
 
 ```
-/plugin install usage-dial --marketplace CatFlinger5000/Claude-Usage-Panel
+/plugin install info-plus --marketplace CatFlinger5000/Claude-Usage-Panel
 ```
 
-Answer `y` to add the marketplace, then press Enter to pick the user scope. The pane opens straight away, and in every session after that.
+Answer `y` to add the marketplace, then press Enter to pick the user scope. It is there straight away, and in every session after that.
 
-It opens by itself only where it fits beside the conversation: in Claude Code's fullscreen layout, in a terminal at least 144 columns wide. Anywhere else, run `/usage-dial`. Where there is no room beside the conversation, it shows a short version above the prompt.
+In a terminal it opens by itself only where it fits beside the conversation: in Claude Code's fullscreen layout, at least 144 columns wide. Anywhere else, run `/info`. Where there is no room beside the conversation, it shows a short version above the prompt.
 
 From a shell:
 
 ```bash
-claude plugin install usage-dial --marketplace CatFlinger5000/Claude-Usage-Panel
+claude plugin install info-plus --marketplace CatFlinger5000/Claude-Usage-Panel
 ```
 
-In the desktop app, where `/plugin` doesn't run: click + next to the prompt box, then Plugins → Add marketplace with `CatFlinger5000/Claude-Usage-Panel`, then Add plugin.
+In the desktop app, where `/plugin` doesn't run: click + next to the message box, then Plugins → Add marketplace with `CatFlinger5000/Claude-Usage-Panel`, then Add plugin.
+
+### Moving from Usage Dial or Prompt Keeper
+
+Close your other Claude Code sessions. If you have **Usage Dial**, remove its marketplace first, or the install above won't find the new name:
+
+```bash
+claude plugin marketplace remove usage-dial
+```
+
+(For **Usage Panel**, the name before that, it is `claude-usage-panel`.) If you have **Prompt Keeper**, remove it too, as both use the same commands:
+
+```bash
+claude plugin uninstall prompt-keeper@prompt-keeper
+```
+
+Then install Info+ as above. Your totals, credit balance, saved prompts and settings stay on your computer, and Info+ takes them over the first time it runs.
 
 ### In every chat on your Claude account
 
-An install on your computer doesn't reach cloud sessions. To have Usage Dial in every new cloud session, and in every terminal session where you're signed in to Claude, add it to your account once:
+An install on your computer doesn't reach cloud sessions. To have Info+ in every new cloud session, and in every terminal session where you're signed in to Claude, add it to your account once:
 
 1. Open [claude.ai/customize/plugins](https://claude.ai/customize/plugins).
 2. Choose Add → Add marketplace → Add from a repository, and enter `CatFlinger5000/Claude-Usage-Panel`.
-3. Find Usage Dial under Discover and choose Add.
+3. Find Info+ under Discover and choose Add.
 4. Start a new session. Sessions that are already open don't change.
 
 A few things to know:
@@ -78,36 +157,54 @@ A few things to know:
 - For sessions the desktop app runs on your own computer, install it there as above too. Claude's documentation doesn't say clearly whether account plugins load in them.
 - Where both are present, the copy installed on the computer is the one that runs.
 - It works in Claude Code only, not in ordinary Claude chats.
-- Each cloud session starts on a fresh machine, so there "All time" covers that session alone, and the credit balance has to be entered again.
+- Each cloud session starts on a fresh machine, so there "All time" covers that session alone, and your credit balance and saved prompts aren't there. Prompts in a project's `.claude/prompts` are.
 
 ### Update or remove
 
-To update, run `claude plugin marketplace update usage-dial`, then `claude plugin update usage-dial@usage-dial`, and start a new session. Claude Code doesn't update it by itself unless you turn on auto-update for this marketplace in `/plugin`. To remove it, run `claude plugin uninstall usage-dial@usage-dial`.
+To update, run `claude plugin marketplace update info-plus`, then `claude plugin update info-plus@info-plus`, and start a new session. Claude Code doesn't update it by itself unless you turn on auto-update for this marketplace in `/plugin`.
+
+To remove it, run `/p-export` first if you want a backup of your prompts, then `claude plugin uninstall info-plus@info-plus`.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `/usage-dial` | Opens the pane; in the desktop app, opens or closes the full view above the message box. Where neither can be shown, it prints the main figures instead |
-| `/usage-dial 12.78` | Sets your usage-credit balance (copy it from Settings → Usage → Current balance). `/usage-dial credits 12.78` does the same |
-| `/usage-dial credits` | Shows the estimated balance left |
+| `/info` | Opens the usage page; above the message box, it closes it too. Where nothing can be shown, it prints the main figures instead |
+| `/info 12.78` | Sets your usage-credit balance (copy it from Settings → Usage → Current balance). `/info credits 12.78` does the same |
+| `/info credits` | Shows the estimated balance left |
+| `/prompts [search]` | Opens the prompts page |
+| `/p [name] [text]` | Puts a prompt in the message box. With no name, lists them |
+| `/p-send <name> [text]` | Sends a prompt right away |
+| `/p-save <name> [#tag] [prompt]` | Saves a prompt. With no prompt, saves the last message you sent |
+| `/p-del <name>` | Moves a prompt to the trash |
+| `/p-export [file.json or folder]` | Writes a backup, or one Markdown file per prompt |
+| `/p-import <path>` | Adds prompts from a backup, a Markdown file or a folder |
+| `/p-import commands` | Adds copies of your Claude Code command files |
 
-The commands work while Claude is busy, and their answers aren't sent to Claude, so checking your usage doesn't add to it.
+The answers to these commands aren't sent to Claude, so checking your usage doesn't add to it.
 
-Claude Code doesn't give mods the credit balance, so you enter it once and the pane counts down from there. **Add balance** in the pane opens the page that shows it, [Settings → Usage](https://claude.ai/settings/usage); type the figure in the field below the link. Auto-reload top-ups aren't seen, so re-enter the balance after one.
+Claude Code doesn't give mods the credit balance, so you enter it once and the page counts down from there. **Add balance** opens the page that shows it, [Settings → Usage](https://claude.ai/settings/usage); type the figure in the field below the link. Auto-reload top-ups aren't seen, so re-enter the balance after one.
 
 ## Troubleshooting
 
-- **The pane doesn't open.** Run `/usage-dial`. If Claude Code doesn't know the command, check that `claude --version` is 2.1.333 or newer and that `claude plugin list` shows usage-dial as enabled, then start a new session.
+- **Nothing shows.** Run `/info`. If Claude Code doesn't know the command, check that `claude --version` is 2.1.339 or newer and that `claude plugin list` shows info-plus as enabled, then start a new session.
 - **It says "No limit reading yet" or "Waiting for the first reply".** Claude Code passes those figures on with Claude's replies, so they come with the first one. An API key has no plan limits to show.
 - **The credit balance is off.** It is an estimate. Press **Update balance** and type in the current figure.
-- **The totals on two machines differ.** Each machine keeps its own.
+- **`/prompts` or `/p` opens something else.** Another plugin has that command, such as Prompt Keeper if it is still installed. Remove it and start a new session.
+- **The totals or prompts on two machines differ.** Each machine keeps its own. `/p-export` and `/p-import` carry prompts across.
 
-For anything else, [open an issue](https://github.com/CatFlinger5000/Claude-Usage-Panel/issues) with your Usage Dial version, at the end of **Show details**.
+For anything else, [open an issue](https://github.com/CatFlinger5000/Claude-Usage-Panel/issues) with your Info+ version, at the end of **Show details**.
 
 ## Your data
 
-Totals, each session's cost and counts, how you set the widgets, and the balance you typed in stay in Claude Code's own plugin storage, on the machine it runs on: the files that start with `usage-dial` in `~/.claude/plugins/store`. Uninstalling leaves them there, so delete them if you want the data gone. A cloud session runs on a machine of its own, so its totals are separate from your computer's. The mod makes no network requests, runs no other programs, and never saves your prompts, Claude's replies or your code: of a file Claude edits, it keeps only the language and the number of lines. If you had Usage Panel, it reads that mod's saved totals once, to bring them over.
+Everything stays in Claude Code's own plugin storage, on the machine it runs on: the files that start with `info-plus` in `~/.claude/plugins/store`. Uninstalling leaves them there, so delete them if you want the data gone. A cloud session runs on a machine of its own, so what is kept there is separate from your computer's.
+
+- **Usage**: totals, each session's cost and counts, how you set the widgets, and the balance you typed in. Of a file Claude edits, it keeps only the language and the number of lines, never your code.
+- **Prompts**: the ones you save, their earlier versions and the trash, as **plain text**, so don't save passwords or keys in them. The mod warns you when you save one that looks like it holds one. The last message you sent is held in memory for `/p-save`, and saved only if you use it.
+- **Files**: it reads `.claude/prompts` in your project, and what you import. It writes files only when you export, and never over one that is already there. It reads what Usage Dial, Usage Panel and Prompt Keeper saved once, to bring it over.
+- **Network**: it has no server and no analytics. The one request it makes is to Claude, on your own account, when you press **Improve with Claude**.
+
+Two sessions can save at the same moment without losing either change. If another session changed the prompt you are editing, you are told before you save over it.
 
 ## Starting totals
 
@@ -115,12 +212,14 @@ The first time the mod runs, the all-time totals start from `baseline.json`, whi
 
 ## Development
 
-```
-hooks/register.tsx    the mod: hooks, slash command and pane
-types/index.d.ts      state types
-tests/usage.test.tsx  tests
-CHANGELOG.md          what changed in each version
-```
+| Where | What |
+| --- | --- |
+| `hooks/register.tsx` | Every place the mod hooks in, the counting, and the usage page |
+| `hooks/place.tsx` | Where the mod shows, which page is open there, and the header both pages share |
+| `hooks/prompts/` | The prompts page (`view.tsx`), its commands, and the rules of blanks, library and files |
+| `hooks/saved.ts` | Finds what the mod saved under an earlier name |
+| `types/index.d.ts` | State types |
+| `tests/` | Tests |
 
 Run it from a clone with `claude --plugin-dir .`, and check a change with:
 
@@ -136,4 +235,4 @@ The version lives in `.claude-plugin/plugin.json`. Raise it with every release, 
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). This is a community project, not made or endorsed by Anthropic.

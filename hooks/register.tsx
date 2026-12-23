@@ -1,11 +1,15 @@
 import { atom, read, update } from 'claude-code'
-import type { BuiltinToolResults, EngineInterface, PromptOrigin, Register, RenderChildren, RenderInput, SessionUsage, TurnUsage } from 'claude-code'
+import type { BuiltinToolResults, EngineInterface, PromptOrigin, Register, RenderChildren, SessionUsage, TurnUsage } from 'claude-code'
 
-import type { Code, Credits, Lifetime, Limit, Lines, Live, Look, Looks, SessionCounts, Shown, Tokens, View } from '../types'
-
-const PANE = 'dial'
-const TITLE = 'Usage Dial'
-const OPEN = { id: PANE, title: TITLE } as const
+import type { Code, Credits, Lifetime, Limit, Lines, Live, Look, Looks, Page, SessionCounts, Shown, Tokens, View } from '../types'
+import { PANE, TITLE, getPlace, hasLine, header, isPaneShown, look, openPage, sawLine, setPlace } from './place'
+import type { Site } from './place'
+import { COMMANDS, runCommand, say, swapInline } from './prompts/commands'
+import { addCommands, bringPrompts, isOwnCommand, loadProject, reason, refresh } from './prompts/keep'
+import { getPrefs, setLastSent } from './prompts/state'
+import { setInteractive } from './prompts/use'
+import { drawMenu, drawPinned, drawPrompts } from './prompts/view'
+import { savedAs } from './saved'
 
 // Keys in $.store, which every session shares.
 const STORE_KEY = 'lifetime'
@@ -17,7 +21,7 @@ const LOOKS_KEY = 'looks'
 // How many sessions' own counts are kept, for when one is resumed.
 const KEPT_SESSIONS = 100
 
-const USAGE = 'Usage: /usage-dial, /usage-dial credits, or /usage-dial <balance> (for example 12.78)'
+const USAGE = 'Usage: /info, /info credits, or /info <balance> (for example 12.78)'
 
 const HOUR = 3_600_000
 
@@ -39,7 +43,7 @@ const NOTHING_YET: Live = {
   limits: [],
   startedAt: 0,
 }
-const live = atom({ plugin: 'usage-dial', key: 'live' } as const, NOTHING_YET)
+const live = atom({ plugin: 'info-plus', key: 'live' } as const, NOTHING_YET)
 
 const NO_TOTALS: Lifetime = {
   ...ZERO,
@@ -49,22 +53,22 @@ const NO_TOTALS: Lifetime = {
   costUsd: 0,
   since: '',
 }
-const lifetime = atom({ plugin: 'usage-dial', key: 'lifetime' } as const, NO_TOTALS)
+const lifetime = atom({ plugin: 'info-plus', key: 'lifetime' } as const, NO_TOTALS)
 
 // Claude Code does not give mods the credit balance, so the person enters it once
-// (/usage-dial 12.78) and the pane counts down from it.
-const credits = atom({ plugin: 'usage-dial', key: 'credits' } as const, null as Credits | null)
+// (/info 12.78) and the pane counts down from it.
+const credits = atom({ plugin: 'info-plus', key: 'credits' } as const, null as Credits | null)
 
 // What the person has opened in the pane: the details, and the field for the balance.
-const view = atom({ plugin: 'usage-dial', key: 'view' } as const, { isDetailed: false, isEditing: false } as View)
+const view = atom({ plugin: 'info-plus', key: 'view' } as const, { isDetailed: false, isEditing: false } as View)
 
 // What the pane draws its figures from, and nothing else: it is asked to draw at every step
 // of a scroll too, and must answer the same each time, or the app lays it out anew under the
 // person's hand. `show` alone writes this.
-const shown = atom({ plugin: 'usage-dial', key: 'shown' } as const, null as Shown | null)
+const shown = atom({ plugin: 'info-plus', key: 'shown' } as const, null as Shown | null)
 
 // How the person set each widget to look, by its id; one not in here looks as it does at first.
-const looks = atom({ plugin: 'usage-dial', key: 'looks' } as const, {} as Looks)
+const looks = atom({ plugin: 'info-plus', key: 'looks' } as const, {} as Looks)
 
 const SIZES = ['small', 'medium', 'large'] as const
 const BAR_HEIGHT = { small: 0.2, medium: 0.3, large: 0.8 }
@@ -422,7 +426,7 @@ async function quietly($: EngineInterface, work: () => Promise<unknown>) {
     await work()
   } catch (error) {
     try {
-      $.ui.log(`usage-dial: ${error instanceof Error ? error.message : String(error)}`)
+      $.ui.log(`info-plus: ${error instanceof Error ? error.message : String(error)}`)
     } catch {}
   }
 }
@@ -442,10 +446,9 @@ async function change<T>($: EngineInterface, key: string, next: (old: T | undefi
   throw new Error(`could not save ${key}: other sessions kept writing it`)
 }
 
-// Until 0.4.0 the mod was called usage-panel, and Claude Code keeps what a mod stores under
-// its name. What the old one saved is taken over once: the totals are marked when they are
-// in, so that a try that fails is made again at the next start, on top of what was counted
-// since.
+// The mod was called usage-panel until 0.4.0 and usage-dial until 0.6.0. What it saved under
+// the old name is taken over once: the totals are marked when they are in, so that a try that
+// fails is made again at the next start, on top of what was counted since.
 async function bringOver($: EngineInterface) {
   const mine = (await $.store.get(STORE_KEY)) as Lifetime | undefined
   if (mine?.isMoved) return
@@ -458,30 +461,15 @@ async function bringOver($: EngineInterface) {
   await change<Lifetime>($, STORE_KEY, mine => (mine?.isMoved ? mine : plusLifetime(old[STORE_KEY] as Lifetime, mine)))
 }
 
-// What the mod saved under its old name, or under this one while it was installed from the
-// marketplace's old name, which is the newer where there are both.
+// Under each name the mod had, the newest first, from the marketplaces it was installed from.
+const OLD_NAMES = [/^usage-dial_usage-dial-\w+\.json$/, /^usage-dial_claude-usage-panel-\w+\.json$/, /^usage-panel_claude-usage-panel-\w+\.json$/]
+
+// One that began at the same moment is this copy's own, brought here by Claude Code itself.
 async function oldStore($: EngineInterface, mine: Lifetime | undefined): Promise<Record<string, unknown> | undefined> {
-  // Windows can have a HOME too, that is not where Claude Code keeps its folder.
-  const homes = [await $.env.get('USERPROFILE'), await $.env.get('HOME')].filter(Boolean).map(home => `${home}/.claude`)
-  const set = await $.env.get('CLAUDE_CONFIG_DIR')
-  for (const folder of set ? [set] : homes) {
-    const store = `${folder}/plugins/store`
-    let names: string[] = []
-    try {
-      names = (await $.fs.list(store)).map(file => file.name).filter(name => /^(usage-panel|usage-dial)_claude-usage-panel-\w+\.json$/.test(name))
-    } catch {}
-    for (const isNew of [true, false]) {
-      for (const name of names.filter(name => name.startsWith('usage-dial') === isNew)) {
-        try {
-          const saved = JSON.parse(await $.fs.read(`${store}/${name}`)) as Record<string, unknown>
-          const totals = saved[STORE_KEY] as Lifetime | undefined
-          // One that began at the same moment is this copy's own.
-          if (typeof totals?.costUsd === 'number' && totals.since !== mine?.since) return saved
-        } catch {}
-      }
-    }
-  }
-  return undefined
+  return (await savedAs($, OLD_NAMES)).find(saved => {
+    const totals = saved[STORE_KEY] as Lifetime | undefined
+    return typeof totals?.costUsd === 'number' && totals.since !== mine?.since
+  })
 }
 
 // The old totals with what was counted since, if anything was.
@@ -644,9 +632,7 @@ async function measure($: EngineInterface, usage: Pick<SessionUsage, 'context' |
   if (usage.cost) await recordCost($, old.sessionId, costUsd, limits)
 }
 
-// Whether the desktop app has drawn the line above the message box, and whether a pane was in
-// sight at the last look.
-let hasLine = false
+// Whether the pane was in sight at the last look.
 let isPaneSeen = false
 
 // When a key was last typed in the field for the balance, when the widgets were last
@@ -660,12 +646,13 @@ let scrolledAt = -Infinity
 // while they type, customize or scroll.
 async function show($: EngineInterface, cause: 'person' | 'figures') {
   const now = await $.clock.now()
-  const { isCustomizing, isOpen, countdown } = await read($, view)
+  const { isCustomizing, countdown } = await read($, view)
   if (cause !== 'person' && (now - typedAt < 10_000 || now - scrolledAt < 2000 || isCustomizing)) return
   const next: Shown = { live: await read($, live), lifetime: await read($, lifetime), credits: await read($, credits), now }
   // Times are told to the minute, and countdowns to the second run by themselves. Where they
   // cannot, the pane is drawn each second for them.
-  const step = countdown === 'failed' && (isOpen || isPaneSeen) && next.live.limits.some(l => untilReset(l, now)) ? 1000 : 60_000
+  const isOpen = isPaneSeen || (await getPlace($)).line === 'usage'
+  const step = countdown === 'failed' && isOpen && next.live.limits.some(l => untilReset(l, now)) ? 1000 : 60_000
   const says = (it: Shown | null) =>
     it && JSON.stringify({ ...it, now: Math.floor(it.now / step) }, (_, value) => (typeof value === 'number' ? Math.round(value * 100) / 100 : value))
   if (says(next) === says(await read($, shown))) return
@@ -675,8 +662,8 @@ async function show($: EngineInterface, cause: 'person' | 'figures') {
 // Once a second while someone can see the pane, and once a minute to be safe where a
 // surface does not say that it shows it.
 async function tick($: EngineInterface, isMinute: boolean) {
-  isPaneSeen = (await $.ui.panes()).some(pane => pane.id === PANE && pane.isShown)
-  const isSeen = isMinute || isPaneSeen || (hasLine && (await $.session.surfaces()).includes('desktop'))
+  isPaneSeen = await isPaneShown($)
+  const isSeen = isMinute || isPaneSeen || (await hasLine($))
   // Customizing that was left open ends by itself, as the figures stand still meanwhile.
   if ((await read($, view)).isCustomizing && (await $.clock.now()) - customizedAt > 120_000) await update($, view, v => ({ ...v, isCustomizing: false }))
   if (!isSeen) return
@@ -684,9 +671,10 @@ async function tick($: EngineInterface, isMinute: boolean) {
   await show($, 'figures')
 }
 
-// Opens the line above the message box into everything, or folds it up again.
-async function toggle($: EngineInterface) {
-  await update($, view, v => ({ ...v, isOpen: !v.isOpen, isCustomizing: false, isEditing: false, problem: undefined }))
+// Turns a place to one of the pages, or folds the line above the message box up again.
+async function turn($: EngineInterface, isLine: boolean, page: Page | null) {
+  await update($, view, v => ({ ...v, isCustomizing: false, isEditing: false, problem: undefined }))
+  await setPlace($, isLine ? { line: page } : { pane: page ?? 'usage' })
   await show($, 'person')
 }
 
@@ -708,7 +696,7 @@ function codeText(code: Code = {}): string {
   return `+${short(added)} −${short(removed)} (${names.map(([name, n]) => `${name} ${short(n.added)}`).join(', ')})`
 }
 
-// The pane's main figures as plain lines, for /usage-dial where no pane can be drawn.
+// The pane's main figures as plain lines, for /info where no pane can be drawn.
 async function summary($: EngineInterface): Promise<string> {
   const kept = await read($, live)
   const s = soFar(kept, kept)
@@ -745,14 +733,27 @@ async function setBalance($: EngineInterface, text: string): Promise<boolean> {
   return true
 }
 
-// The pane, or what stands for it above the message box.
-async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'AbovePrompt', 'desktop'>) {
-  const { Box, Text, Button, Input, Link } = $.ui.resolve(e)
+// The pane, or what stands for it above the message box, at the page that is open there.
+async function draw($: EngineInterface, e: Site) {
+  const isLine = e.component !== 'Pane'
+  const { line, pane } = await getPlace($)
+  if ((isLine ? line : pane) !== 'prompts' || (e.component === 'Pane' && e.props.placement === 'widget')) return drawUsage($, e, line !== null)
+  // Nothing of the figures is read here, so that none that moves has a form drawn anew.
+  const { Box, apart } = look($, e)
+  return (
+    <Box flexDirection="column" paddingX={1} rowGap={apart}>
+      {header($, e, 'prompts', page => turn($, isLine, page))}
+      {await drawPrompts($, e)}
+    </Box>
+  )
+}
+
+async function drawUsage($: EngineInterface, e: Site, isOpen: boolean) {
+  const { Box, Text, Button, Input, Link, heading, caption, isTerminal, isWide, abreast, width, apart } = look($, e)
   const seat = e.component === 'Pane' ? e.props.placement : 'line'
   const Svg = e.surface === 'terminal' ? undefined : $.ui.resolve(e).Svg
   const Client = e.surface === 'terminal' || e.surface === 'desktop' ? $.ui.resolve(e).Client : undefined
-  const isTerminal = e.surface === 'terminal'
-  const { isDetailed, isEditing, isCustomizing, isOpen, problem, countdown } = await read($, view)
+  const { isDetailed, isEditing, isCustomizing, problem, countdown } = await read($, view)
   const set = await read($, looks)
   const figures = await read($, shown)
   const kept = figures?.live ?? NOTHING_YET
@@ -766,21 +767,6 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
       <Text dimColor>{label}</Text>
       <Text tabular>{value}</Text>
     </Box>
-  )
-  const heading = (title: string, value?: string, color?: string) => (
-    <Box flexDirection="row" justifyContent="space-between" gap={1}>
-      <Text weight="semibold">{title}</Text>
-      {value !== undefined && (
-        <Text tabular color={color}>
-          {value}
-        </Text>
-      )}
-    </Box>
-  )
-  const caption = (text: string, color?: string, wrap: 'wrap' | 'truncate' = 'wrap') => (
-    <Text size="caption" dimColor={color === undefined} color={color} wrap={wrap} tabular>
-      {text}
-    </Text>
   )
   const bar = (percent: number, size?: Required<Look>['size']) => {
     const filled = Math.round(Math.max(0, Math.min(100, percent)))
@@ -806,31 +792,45 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
 
   // One quiet line, as the app's own notes about a conversation are. What does not fit is left
   // out from the least needed on, never wrapped.
-  if (seat === 'line' && !isOpen) {
+  if (e.component !== 'Pane' && !isOpen) {
     const { bodyColumns } = e.props
-    return (
-      <Box flexDirection="row" alignItems="center" columnGap={2} paddingX={1} width="100%">
-        {gauges.map(({ id, name, percent, note, isShort }) => (
-          <Box flexDirection="row" alignItems="center" columnGap={1} flexShrink={0} key={id}>
-            {Svg && bodyColumns >= 60 && <Svg source={ringSvg(percent ?? 0)} alt="" width={14} height={14} />}
-            {caption(
-              [`${name} ${percent === undefined ? '–' : `${percent}%`}`, bodyColumns >= 70 && (id !== 'seven_day' || isShort) ? note : ''].filter(Boolean).join(' · '),
-              isShort || (percent ?? 0) >= 90 ? 'warning' : undefined,
-              'truncate',
-            )}
-          </Box>
-        ))}
+    const pinned = await drawPinned($, e)
+    const open = (page: Page, name: string) => (
+      <Button key={`open-${page}`} plain dimColor onPress={() => turn($, true, page)}>
+        {name}
+      </Button>
+    )
+    const line = (
+      <Box flexDirection="row" alignItems="center" columnGap={2} paddingX={1} width="100%" key="line">
+        {gauges
+          .filter(({ id }) => id !== 'context' || bodyColumns >= 60)
+          .map(({ id, name, percent, note, isShort }) => (
+            <Box flexDirection="row" alignItems="center" columnGap={1} flexShrink={0} key={id}>
+              {Svg && bodyColumns >= 72 && <Svg source={ringSvg(percent ?? 0)} alt="" width={14} height={14} />}
+              {caption(
+                [`${name} ${percent === undefined ? '–' : `${percent}%`}`, bodyColumns >= 80 && (id !== 'seven_day' || isShort) ? note : ''].filter(Boolean).join(' · '),
+                isShort || (percent ?? 0) >= 90 ? 'warning' : undefined,
+                'truncate',
+              )}
+            </Box>
+          ))}
         <Box flexGrow={1} />
-        {bodyColumns >= 60 && caption(isUsedUp(s.limits, now) && wallet ? `${usd(creditsLeft(wallet))} credits left` : usd(s.costUsd))}
-        <Button key="open" label="Show usage" plain dimColor onPress={() => toggle($)}>
-          Usage
-        </Button>
+        {bodyColumns >= 72 && caption(isUsedUp(s.limits, now) && wallet ? `${usd(creditsLeft(wallet))} credits left` : usd(s.costUsd))}
+        {open('usage', 'Usage')}
+        {open('prompts', 'Prompts')}
+      </Box>
+    )
+    if (!pinned) return line
+    return (
+      <Box flexDirection="column" rowGap={0.5} width="100%">
+        {pinned}
+        {line}
       </Box>
     )
   }
 
   // Above the prompt, and as the desktop app's small widget, there is room for a few
-  // rows: what is worth a glance, with the rest in /usage-dial's text.
+  // rows: what is worth a glance, with the rest in /info's text.
   if (seat === 'inline' || seat === 'widget') {
     const { added, removed } = linesOf(s.code)
     // Circles side by side, unless every widget was turned into a bar.
@@ -1168,15 +1168,8 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
       </Box>
     )
   }
-  // One column where the pane is docked, and side by side where there is room for two or
-  // more: each is then this wide, shares what is left over, and goes below the others where
-  // it does not fit. The desktop app leaves out what is nested eight deep, as a table's
-  // figures once were, so the pane itself is what holds the columns.
-  const room = e.props.bodyColumns - 2
-  const isWide = room >= 76
-  const abreast = Math.min(4, Math.floor((room + 4) / 40))
-  const width = Math.floor((room - 4 * (abreast - 1)) / abreast) - 1
-  const apart = isTerminal ? 1 : 2
+  // The desktop app leaves out what is nested eight deep, as a table's figures once were, so
+  // the pane itself is what holds the columns.
   const column = (key: string, children: RenderChildren) => (
     <Box flexDirection="column" rowGap={apart} width={width} flexGrow={1} flexShrink={1} marginBottom={apart} key={key}>
       {children}
@@ -1201,34 +1194,23 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
     </Box>,
     isDetailed && details(),
   ]
-  const top = (
-    <Box flexDirection="row" gap={1} width={isWide ? '100%' : undefined} justifyContent={isCustomizing ? 'flex-start' : 'flex-end'} key="customizing">
-      {isCustomizing ? (
-        <Button key="done" variant="primary" onPress={() => customize(false)}>
-          Done
-        </Button>
-      ) : (
-        <Button key="customize" plain dimColor onPress={() => customize(true)}>
-          Customize
-        </Button>
-      )}
-      {isCustomizing && (
-        <Button key="reset-looks" onPress={() => restyle(() => ({}))}>
-          Reset all
-        </Button>
-      )}
-      {seat === 'line' && (
-        <Button key="dock" plain dimColor onPress={async () => void (await toggle($), await $.ui.open(OPEN))}>
-          Side panel
-        </Button>
-      )}
-      {seat === 'line' && (
-        <Button key="close" plain dimColor onPress={() => toggle($)}>
-          Close
-        </Button>
-      )}
-    </Box>
-  )
+  const top = header($, e, 'usage', page => turn($, e.component !== 'Pane', page), {
+    left: isCustomizing
+      ? [
+          <Button key="done" variant="primary" onPress={() => customize(false)}>
+            Done
+          </Button>,
+          <Button key="reset-looks" onPress={() => restyle(() => ({}))}>
+            Reset all
+          </Button>,
+        ]
+      : undefined,
+    right: !isCustomizing && (
+      <Button key="customize" plain dimColor onPress={() => customize(true)}>
+        Customize
+      </Button>
+    ),
+  })
   const settings = isCustomizing && (
     <Box flexDirection="row" flexWrap="wrap" columnGap={4} rowGap={isTerminal ? 0 : 0.5} width={isWide ? '100%' : undefined} marginBottom={isWide ? apart : 0} key="looks">
       {controls('context', 'Context')}
@@ -1270,14 +1252,24 @@ export const register: Register = on => {
 
     await quietly($, () =>
       $.command.register({
-        name: 'usage-dial',
-        description: 'Open the usage stats pane, or set your usage-credit balance',
+        name: 'info',
+        description: 'Open your Claude usage, or set your usage-credit balance',
         argumentHint: '[balance]',
         // Runs while Claude is working too, instead of waiting for the turn to end.
         immediate: true,
       }),
     )
     await quietly($, () => openSession($))
+    setInteractive(e.isInteractive)
+    await quietly($, async () => {
+      await addCommands($, COMMANDS)
+      await loadProject($)
+      try {
+        await bringPrompts($)
+      } finally {
+        await refresh($)
+      }
+    })
     versionText = await version($)
     let ticks = 0
     await quietly($, async () => $.clock.every(1000, () => void quietly($, () => tick($, ++ticks % 60 === 0))))
@@ -1289,23 +1281,24 @@ export const register: Register = on => {
   // there it is a line above the message box, which opens into everything in its place.
   // Elsewhere the pane opens by itself, but only where it docks beside the conversation. A
   // terminal without the fullscreen layout (tmux by default) would lose rows of the prompt to
-  // it at every start, so there it waits for /usage-dial. The site above the prompt is always
+  // it at every start, so there it waits for /info. The site above the prompt is always
   // drawn, and is where the layout is told. A remote surface may not say, and is left to place
   // the pane as it can.
   let isOffered = false
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.surface === 'desktop') {
-      hasLine = true
+      sawLine(e.requestId)
       return e.props.hasSurvey || e.props.isCollapsed ? next(e) : draw($, e)
     }
     const isDocking = e.viewport?.isFullscreen
     if (!isOffered && (e.surface === 'terminal' ? isDocking === true : isDocking !== false)) {
       isOffered = true
-      void quietly($, () => $.ui.open(OPEN))
+      void quietly($, () => $.ui.open({ id: PANE, title: TITLE }))
     }
 
-    return next(e)
+    return (e.props.hasSurvey ? undefined : await drawPinned($, e)) ?? next(e)
   })
+  on('ui.render', { component: 'ContextMenu' }, async ($, e, next) => (await drawMenu($, e)) ?? next(e))
 
   // A /clear, a resume or a branch inside this process. Both events are heard: the terminal
   // raises session.load once the new session's id and cost are in, which SessionStart can
@@ -1313,6 +1306,10 @@ export const register: Register = on => {
   on('classic.SessionStart', { source: ['clear', 'resume', 'fork'] }, async ($, e, next) => {
     const result = await next(e)
     await quietly($, () => sync($))
+    await quietly($, async () => {
+      await loadProject($)
+      await refresh($)
+    })
 
     return result
   })
@@ -1334,7 +1331,7 @@ export const register: Register = on => {
   })
 
   // Every answer is for the person alone: reading the usage should not add to it.
-  on('command.run', { command: 'usage-dial' }, async ($, e) => {
+  on('command.run', { command: 'info' }, async ($, e) => {
     const answer = (text: string) => ({ text, isTextDisplayOnly: true as const })
     const args = e.args.trim()
     // The balance, after the word credits or alone; what starts as an amount is meant as one.
@@ -1351,7 +1348,7 @@ export const register: Register = on => {
         return answer(
           c
             ? `About ${usd(creditsLeft(c))} left (${usd(c.balanceUsd)} entered ${c.setAt.slice(0, 10)}, ${usd(c.spentUsd)} spent since).`
-            : 'No balance set. Copy it from Settings → Usage → Current balance: /usage-dial 12.78',
+            : 'No balance set. Copy it from Settings → Usage → Current balance: /info 12.78',
         )
       }
     } catch (error) {
@@ -1362,11 +1359,11 @@ export const register: Register = on => {
     let note: string
     await quietly($, () => show($, 'person'))
     try {
-      if (hasLine && (await $.session.surfaces()).includes('desktop')) {
-        await toggle($)
+      if ((await getPlace($)).line === 'usage' && (await hasLine($))) {
+        await turn($, true, null)
         return {}
       }
-      const opened = await $.ui.open(OPEN)
+      const opened = await openPage($, 'usage')
       // The pane is the answer; the chat stays as it was.
       if (opened.isPlaced) return {}
       note = `The pane can't be shown here (${opened.reason}).`
@@ -1375,12 +1372,33 @@ export const register: Register = on => {
     }
 
     // Without a pane the figures come as text: a -p run, for one, draws none.
-    return answer(`${await summary($)}\n\n${note} (Usage Dial ${await version($)})`)
+    return answer(`${await summary($)}\n\n${note} (Info+ ${await version($)})`)
+  })
+
+  // One of those another plugin has under the same name is left to it.
+  on('command.run', { command: /^(?:prompts|p|p-[a-z0-9_-]+)$/ }, async ($, e, next) => {
+    if (!isOwnCommand(e.command)) return next(e)
+    try {
+      return await runCommand($, e.command, e.args)
+    } catch (error) {
+      return say(`That did not work: ${reason(error)}`)
+    }
   })
 
   on('prompt.submit', async ($, e, next) => {
-    const result = await next(e)
-    if (result.drop === undefined && !e.isMeta && !NOT_THE_PERSON.has(e.origin.kind)) {
+    const isTyped = ['composer', 'bridge', 'sdk'].includes(e.origin.kind) && e.command === undefined && !e.isMeta && e.text.trim() !== ''
+    // Each `;;name` in what the person typed gives way to that prompt.
+    let { text } = e
+    if (isTyped && text.includes(';;') && (await getPrefs($)).hasInline) {
+      const swapped = await swapInline($, text)
+      if (swapped.stop !== undefined) return { drop: swapped.stop }
+      text = swapped.text
+    }
+    const result = await next(text === e.text ? e : { ...e, text })
+    if (result.drop !== undefined || e.isMeta) return result
+    // What /p-save saves when it is given no prompt.
+    if (isTyped) await quietly($, () => setLastSent($, () => text))
+    if (!NOT_THE_PERSON.has(e.origin.kind)) {
       await quietly($, async () => {
         await sync($)
         await count($, { messages: 1 })

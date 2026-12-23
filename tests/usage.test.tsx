@@ -4,13 +4,13 @@ import type { On, PromptOrigin, SessionRateLimit } from 'claude-code'
 import type { Lifetime } from '../types'
 
 const PANE = {
-  plugin: 'usage-dial',
+  plugin: 'info-plus',
   component: 'Pane',
-  requestId: 'dial',
-  props: { title: 'Usage Dial', isFocused: false, bodyColumns: 36, placement: 'dock', scroll: { offset: 0, bodyRows: 60 }, view: {} },
+  requestId: 'info',
+  props: { title: 'Info+', isFocused: false, bodyColumns: 36, placement: 'dock', scroll: { offset: 0, bodyRows: 60 }, view: {} },
 } as const
 
-const BAND = { plugin: 'usage-dial', component: 'AbovePrompt', requestId: 'band', props: { bodyColumns: 160, hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, scroll: { offset: 0, bodyRows: 10 }, view: {} } } as const
+const BAND = { plugin: 'info-plus', component: 'AbovePrompt', requestId: 'band', props: { bodyColumns: 160, hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, scroll: { offset: 0, bodyRows: 10 }, view: {} } } as const
 
 const NOW = Date.parse('2026-01-15T12:00:00Z')
 const HOUR = 3_600_000
@@ -99,12 +99,12 @@ function engine(on: On, { stored, files = {}, now = NOW }: { stored?: Record<str
     const names = Object.keys(files).filter(one => e.path!.endsWith(one.slice(0, one.lastIndexOf('/'))))
     return { value: names.map(one => ({ name: one.slice(one.lastIndexOf('/') + 1), kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false })) }
   })
-  on('command.register', () => ({ value: { command: 'usage-dial' } }))
+  on('command.register', () => ({ value: { command: 'info' } }))
   on('ui.open', () => {
     it.opened++
     return { value: it.canPlace ? { isPlaced: true as const } : { isPlaced: false as const, reason: 'no surface' } }
   })
-  on('ui.panes', () => ({ value: [{ id: 'dial', title: 'Usage Dial', isShown: it.isShown, isFocused: false, isPlaced: true }] }))
+  on('ui.panes', () => ({ value: [{ id: 'info', title: 'Info+', isShown: it.isShown, isFocused: false, isPlaced: true }] }))
   on('session.surfaces', () => ({ value: it.surfaces }))
   on('ui.log', (_$, e) => {
     it.logged.push(e.text)
@@ -137,7 +137,7 @@ const turn = (model: string, agentId?: string) => ({
 const prompt = (kind: 'composer' | 'bridge' | 'task-notification' | 'peer') => ({ text: 'hi', wait: false, origin: { kind } as PromptOrigin })
 
 const run = (args: string) => ({
-  command: 'usage-dial',
+  command: 'info',
   args,
   origin: { kind: 'composer' as const },
   presentation: { isFullscreen: true, columns: 160 },
@@ -400,6 +400,24 @@ test('of two older copies the newer name is the one brought over', async ($, on)
   expect((await $.command.run(run(''))).text).toContain('$9.00 all time')
 })
 
+test('what Usage Dial saved is brought over, before what it had taken over itself', async ($, on) => {
+  const saved = (costUsd: number, more = {}) =>
+    JSON.stringify({ lifetime: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, messages: 0, replies: 0, sessions: 1, costUsd, since: '2026-01-01T00:00:00Z', sessionCosts: { x: costUsd }, isMoved: true }, ...more })
+  const folder = '/home/me/.claude/plugins/store'
+  const it = engine(on, {
+    files: {
+      [`${folder}/usage-panel_claude-usage-panel-b68933c2d13f.json`]: saved(7),
+      [`${folder}/usage-dial_claude-usage-panel-88da9f564779.json`]: saved(9),
+      [`${folder}/usage-dial_usage-dial-0a1b2c3d4e5f.json`]: saved(11, { credits: { balanceUsd: 150.18, setAt: '2026-01-02T00:00:00Z', spentUsd: 0 }, looks: { cost: { size: 'small' } } }),
+      [`${folder}/usage-dial_inline-ad0ee6be3616.json`]: saved(99),
+    },
+  })
+  for (let start = 0; start < 2; start++) await $.session.start(START)
+  expect((await $.command.run(run(''))).text).toContain('$11.00 all time')
+  expect((await $.command.run(run('credits'))).text).toContain('$150.18 left')
+  expect(it.store.get('looks').value).toEqual({ cost: { size: 'small' } })
+})
+
 const STORE = '/.claude/plugins/store'
 const OLD = 'usage-panel_claude-usage-panel-b68933c2d13f.json'
 const old = (more = {}) =>
@@ -605,7 +623,7 @@ test('while the person scrolls the figures stand still, and catch up after', asy
   const at = () => it.state.get('shown').version as number
   const first = at()
   for (let step = 1; step <= 6; step++) {
-    await $.ui.scroll({ component: 'Pane', requestId: 'dial', by: 1 } as any)
+    await $.ui.scroll({ component: 'Pane', requestId: 'info', by: 1 } as any)
     it.cost += 1
     await it.clock.advance(1000)
     expect(at()).toBe(first)
@@ -684,7 +702,8 @@ test('nothing the pane draws is nested deeper than the desktop app draws', async
   type Node = string | { type: string; children?: Node[] }
   const depth = (node: Node): number => (typeof node === 'string' ? 0 : 1 + Math.max(0, ...(node.children ?? []).map(depth)))
   // Above the message box what is drawn is one level further down.
-  it.state.set('view', { isDetailed: true, isEditing: true, isOpen: true })
+  it.state.set('view', { isDetailed: true, isEditing: true })
+  it.state.set('place', { line: 'usage', pane: 'usage' })
   for (const bodyColumns of [45, 90, 200]) {
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop', props: { ...BAND.props, bodyColumns } })
     expect(depth((await ui.drawn()) as Node)).toBeLessThanOrEqual(6)
@@ -875,7 +894,7 @@ test('in the desktop app it is a line above the message box, which opens into ev
   await ui.redraw()
   expect(await texts()).toContain('$3.00')
 
-  await ui.press({ key: 'open' })
+  await ui.press({ key: 'open-usage' })
   await ui.redraw()
   for (const text of ['Context window', 'Current session', 'Usage credits', 'Tokens', 'Lines of code']) expect(await ui.find({ type: 'Text', text })).toBeDefined()
   await ui.press({ key: 'customize' })
@@ -911,7 +930,7 @@ test('in the desktop app it is a line above the message box, which opens into ev
 
   // Where there is little room, the least needed is left out.
   const narrow = await $.ui.mount({ ...BAND, surface: 'desktop', props: { ...BAND.props, bodyColumns: 45 } })
-  expect((await narrow.findAll({ type: 'Text' })).map(found => found.text)).toEqual(['Context –', 'Session 40%', 'Week 62%'])
+  expect((await narrow.findAll({ type: 'Text' })).map(found => found.text)).toEqual(['Session 40%', 'Week 62%'])
   await narrow.unmount()
 })
 
@@ -1081,7 +1100,7 @@ test('a balance is read as typed or refused, never misread', async ($, on) => {
   for (const bad of ['12,78', 'abc', '-5', '12.789', '1 2'])
     expect((await $.command.run(run(`credits ${bad}`))).text).toContain(`"${bad}" is not a balance.`)
   expect(it.store.get('credits').value.balanceUsd).toBe(1234.5)
-  expect((await $.command.run(run('credit 5'))).text).toContain('Usage: /usage-dial')
+  expect((await $.command.run(run('credit 5'))).text).toContain('Usage: /info')
 
   // The word credits can be left out, and nothing is misread for that either.
   for (const [typed, balanceUsd] of [['150.18', 150.18], [' $20 ', 20], ['1,234.50', 1234.5]] as const) {
@@ -1090,7 +1109,7 @@ test('a balance is read as typed or refused, never misread', async ($, on) => {
   }
   for (const bad of ['12,78', '-5', '12.789', '1 2', '$', '5 dollars'])
     expect((await $.command.run(run(bad))).text).toContain(`"${bad}" is not a balance.`)
-  for (const other of ['help', 'abc']) expect((await $.command.run(run(other))).text).toBe('Usage: /usage-dial, /usage-dial credits, or /usage-dial <balance> (for example 12.78)')
+  for (const other of ['help', 'abc']) expect((await $.command.run(run(other))).text).toBe('Usage: /info, /info credits, or /info <balance> (for example 12.78)')
   expect(it.store.get('credits').value.balanceUsd).toBe(1234.5)
 })
 
@@ -1138,8 +1157,8 @@ test('a store that cannot be written costs the totals, not the session figures o
   expect(it.logged.length).toBeGreaterThan(0)
 })
 
-test('/usage-dial says why where no surface can draw the pane', async ($, on) => {
-  on('ui.open', { id: 'dial' }, () => ({ value: { isPlaced: false, reason: 'no surface places panes' } }))
+test('/info says why where no surface can draw the pane', async ($, on) => {
+  on('ui.open', { id: 'info' }, () => ({ value: { isPlaced: false, reason: 'no surface places panes' } }))
   engine(on)
   await $.session.start(START)
   await $.turn.complete(turn('claude-opus-5-5'))
@@ -1150,7 +1169,7 @@ test('/usage-dial says why where no surface can draw the pane', async ($, on) =>
   expect(r.text).toContain("The pane can't be shown here (no surface places panes).")
 })
 
-test('/usage-dial opens the pane and says nothing in the chat; without a pane it prints the figures', async ($, on) => {
+test('/info opens the pane and says nothing in the chat; without a pane it prints the figures', async ($, on) => {
   const it = engine(on, { files: { 'plugin.json': '{"version":"9.9.9"}' }, stored: { isDetailed: true } })
   await $.session.start(START)
   await $.turn.complete(turn('claude-opus-5-5'))
@@ -1167,5 +1186,5 @@ test('/usage-dial opens the pane and says nothing in the chat; without a pane it
   it.canPlace = false
   const { text } = await $.command.run(run(''))
   expect(text).toContain('Tokens: 1500 this session')
-  expect(text).toContain('(Usage Dial 9.9.9)')
+  expect(text).toContain('(Info+ 9.9.9)')
 })
