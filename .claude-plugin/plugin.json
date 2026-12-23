@@ -1,11 +1,11 @@
 {
   "name": "info-plus",
   "displayName": "Info+ for Claude",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Your Claude usage and your saved prompts, in one line above the message box: limits, cost, tokens and lines of code, and the prompts you type again and again",
   "author": {
-    "name": "CatFlinger5000",
-    "url": "https://github.com/CatFlinger5000"
+    "name": "Liminality Visions",
+    "url": "https://github.com/Liminality-Visions"
   },
   "homepage": "https://github.com/Liminality-Visions/Info-Plus-for-Claude",
   "repository": "https://github.com/Liminality-Visions/Info-Plus-for-Claude",

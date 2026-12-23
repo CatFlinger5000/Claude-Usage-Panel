@@ -215,6 +215,7 @@ Everything stays in Claude Code's own plugin storage, on the machine it runs on:
 
 - **Usage**: totals, each session's cost and counts, how you set the widgets, and the balance you typed in. Of a file Claude edits, it keeps only the language and the number of lines, never your code.
 - **Prompts**: the ones you save, their earlier versions and the trash, as **plain text**, so don't save passwords or keys in them. The mod warns you when you save one that looks like it holds one. The last message you sent is held in memory for `/p-save`, and saved only if you use it.
+- **Your chat**: it reads Claude's last reply only to fill in `{{reply}}` in a prompt you use, and the text you have selected, or a code block you right-click, only for `{{selection}}` and its rows in the right-click menu. It reads the message box when you put a prompt in it, start a new prompt from it or use `{{draft}}`, and the messages you send to find `;;name`. Nothing of this is saved unless you save it as a prompt.
 - **Files**: it reads `.claude/prompts` in your project, and what you import. It writes files only when you export, and never over one that is already there. It reads what Usage Dial, Usage Panel and Prompt Keeper saved once, to bring it over.
 - **Network**: it has no server and no analytics. The one request it makes is to Claude, on your own account, when you press **Improve with Claude**.
 

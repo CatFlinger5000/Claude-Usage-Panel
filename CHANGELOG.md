@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.1
+
+- Info+ is now published by Liminality Visions, at [Liminality-Visions/Info-Plus-for-Claude](https://github.com/Liminality-Visions/Info-Plus-for-Claude). The old addresses lead there.
+- The README says how to have Info+ in every chat, and what it reads from your chat to fill in a prompt.
+
 ## 0.6.0
 
 - The mod is now called **Info+ for Claude**, and its command is `/info`. Totals, the credit balance and the look of the widgets saved by Usage Dial come along; the README says how to move.
