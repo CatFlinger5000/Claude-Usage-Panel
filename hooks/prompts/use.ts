@@ -1,13 +1,14 @@
 // Using a prompt: filling its blanks, then putting it in the box or sending it.
 import type { EngineInterface } from 'claude-code'
 
-import { foldPrompts, focusOnKey, getPlace, openPage } from '../place'
+import { countTurns, foldPrompts, focusOnKey, getPlace, openPage } from '../place'
 import type { ProjectPrompt, PromptSource, PromptView, SavedPrompt } from '../../types'
 import type { Part } from './blanks'
 import {
   blanksOf,
   expand,
   fill,
+  firstOf,
   isAuto,
   isRequired,
   share,
@@ -17,7 +18,15 @@ import {
 import { lastFolder, localDate, localTime } from './files'
 import { change, reason } from './keep'
 import { count, markUsed } from './library'
-import { arm, begin, drop, howOften, isCommand, whileSending } from './repeat'
+import {
+  arm,
+  begin,
+  drop,
+  howOften,
+  isCommand,
+  isRepeating,
+  whileSending,
+} from './repeat'
 import {
   getAnswers,
   getFilter,
@@ -177,11 +186,14 @@ async function putInBox(
   // What `{{draft}}` took in makes way, unless the box has changed since.
   const isOverDraft = draft !== undefined && box.text.trim() === draft
   const before = isOverDraft ? '' : box.text.slice(0, box.cursor)
+  const after = isOverDraft ? '' : box.text.slice(box.cursor)
   const gap = before === '' || /\s$/.test(before) ? '' : '\n\n'
+  const gapAfter = after === '' || /^\s/.test(after) ? '' : '\n\n'
+  const stop = cursor ?? (gapAfter === '' ? undefined : text.length)
   const filled = await $.prompt.fill({
-    text: gap + text,
+    text: gap + text + gapAfter,
     mode: isOverDraft ? 'replace' : 'insert',
-    ...(cursor === undefined ? {} : { cursor: before.length + gap.length + cursor }),
+    ...(stop === undefined ? {} : { cursor: before.length + gap.length + stop }),
   })
   if (filled.isFilled) {
     return { isDone: true, text: `"${name}" is in the prompt box.` }
@@ -209,6 +221,7 @@ async function sendText(
   $: EngineInterface,
   name: string,
   text: string,
+  repeat?: number,
 ): Promise<Outcome> {
   if (!isInteractive) {
     return {
@@ -227,15 +240,18 @@ async function sendText(
     // A command may not wait for a turn while its own hook runs, so the prompt
     // goes out as soon as the command is over.
     $.clock.after(SEND_LATER, async () => {
+      const send = async () => $.prompt.submit({ text, asUser: true })
+      let why: string | undefined
       try {
-        const sent = await $.prompt.submit({ text, asUser: true })
-        if (sent.drop !== undefined) {
-          await drop($, name)
-          $.ui.toast(notSent(name, sent.drop))
-        }
+        why = (await (repeat === undefined ? send() : whileSending(send))).drop
       } catch (error) {
-        await drop($, name)
-        $.ui.toast(notSent(name, reason(error)))
+        why = reason(error)
+      }
+      if (why !== undefined) {
+        if (repeat !== undefined) {
+          await drop($, repeat)
+        }
+        $.ui.toast(notSent(name, why))
       }
     })
 
@@ -248,9 +264,20 @@ const armed = (name: string, text: string, most: number): string => {
   if (isCommand(text)) {
     return " It won't repeat: only you can send a command."
   }
-  arm({ name, text, most })
+  if (!arm({ name, text, most })) {
+    return " It won't repeat this way: fill in its blanks first."
+  }
 
   return ` Once you send it, it goes again each time Claude finishes, ${howOften(most)}.`
+}
+
+/** Answers later whether the prompts page still stands as it does now. */
+async function watchPage($: EngineInterface): Promise<() => Promise<boolean>> {
+  const look = async () =>
+    JSON.stringify([countTurns(), await getView($), await getFilter($)])
+  const before = await look()
+
+  return async () => (await look()) === before
 }
 
 async function deliver(
@@ -265,6 +292,7 @@ async function deliver(
   const isOwn = target.source === 'own'
   // A project's prompt never goes to Claude by itself, so it never goes again either.
   const most = isOwn ? (target.prompt.repeat ?? 0) : 0
+  const isAsLeft = await watchPage($)
   let outcome: Outcome
   if (how === 'insert' || !isOwn || needsBox(text)) {
     outcome = await putInBox($, name, text, cursor, draft)
@@ -277,15 +305,17 @@ async function deliver(
   } else if (most === 0) {
     outcome = await sendText($, name, text)
   } else {
-    await begin($, { name, text, most })
-    outcome = await whileSending(() => sendText($, name, text))
-    if (outcome.isDone) {
+    const id = await begin($, { name, text, most })
+    outcome = await whileSending(() => sendText($, name, text, id))
+    if (!outcome.isDone) {
+      await drop($, id)
+    } else if (await isRepeating($, id)) {
+      // It may have been stopped while it waited for Claude.
       outcome.text += ` It goes again each time Claude finishes, ${howOften(most)}.`
-    } else {
-      await drop($, name)
     }
   }
-  if (outcome.isDone) {
+  // It may have waited for Claude, and the person gone on to something else on the page.
+  if (outcome.isDone && (await isAsLeft())) {
     await foldPrompts($)
   }
   if (outcome.isDone && target.source === 'own') {
@@ -349,8 +379,8 @@ export async function start(
     return { ...outcome, text: outcome.text + note }
   }
 
-  // A field starts empty and names its default; a choice starts on the first.
-  const initial = Object.fromEntries(open.map(one => [one.key, one.options[0] ?? '']))
+  // A field starts empty and names its default; a choice starts on it.
+  const initial = Object.fromEntries(open.map(one => [one.key, firstOf(one)]))
   await setAnswers($, () => initial)
   const form = {
     at: 'fill' as const,

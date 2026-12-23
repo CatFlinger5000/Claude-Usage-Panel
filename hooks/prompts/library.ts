@@ -370,9 +370,14 @@ export const save = (
   now: number,
   from?: string,
 ): PromptLibrary => {
-  const name = slug(given.name)
+  const wanted = slug(given.name)
   const text = given.text.trim()
-  const target = from ?? name
+  const has = (name: string): boolean => library.prompts.some(one => one.name === name)
+  // One that is gone by now is saved as if it were new.
+  const target = from !== undefined && has(from) ? from : wanted
+  // Another session may have taken the new name just now.
+  const name =
+    target !== wanted && has(wanted) ? freeName(library.prompts, wanted) : wanted
   const old = library.prompts.find(one => one.name === target)
   if (old === undefined) {
     const prompt: SavedPrompt = {

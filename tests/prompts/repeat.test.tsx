@@ -29,6 +29,11 @@ const PROMPTS = [
   { name: 'cmd', text: '/compact', repeat: 3 },
   { name: 'once', text: 'Tidy the code.' },
 ]
+const SHORT = [
+  { name: 'go', text: 'continue', repeat: -1 },
+  { name: 'say', text: 'Say {{what}} please', repeat: 3 },
+  { name: 'task', text: '{{task}}', repeat: 3 },
+]
 
 const run = async ($: Engine, command: string, args = '') => {
   const origin = { kind: 'composer' } as const
@@ -36,8 +41,13 @@ const run = async ($: Engine, command: string, args = '') => {
 
   return (await $.command.run({ command, args, origin, presentation })).text
 }
-const type = async ($: Engine, text: string) =>
-  $.prompt.submit({ text, origin: { kind: 'composer' }, wait: false })
+const type = async ($: Engine, text: string, turnId?: string) =>
+  $.prompt.submit({
+    text,
+    origin: { kind: 'composer' },
+    wait: false,
+    ...(turnId === undefined ? {} : { turnId }),
+  })
 
 let turns = 0
 const begins = async ($: Engine, agentId?: string) =>
@@ -353,4 +363,309 @@ test('the editor turns it on and off, and the list shows it', async ($, on) => {
   await run($, 'p-save', 'fix Fix it all.')
   expect(kept('fix')).toMatchObject({ text: 'Fix it all.', repeat: 3 })
   await ui.unmount()
+})
+
+/** The prompts that went by themselves, without what was typed. */
+const again = (so: Stage, typed: number) => so.sent.length - typed
+
+test('a short prompt repeats as itself, and not where its words turn up in another message', async ($, on) => {
+  const so = await open($, stage(on, { prompts: SHORT }))
+  let typed = 0
+  const tries = async (prompt: string, text: string) => {
+    const before = again(so, typed)
+    await run($, 'p', prompt)
+    await type($, text)
+    typed++
+    await answers($)
+    await rest(so)
+    const isRepeating = again(so, typed) > before
+    await run($, 'p-stop')
+
+    return isRepeating
+  }
+  for (const text of [
+    'Do not list discontinued items. Explain the bug instead.',
+    'Should I continue?',
+    'continue with the docs instead',
+    'Do continue',
+  ]) {
+    expect([text, await tries('go', text)]).toEqual([text, false])
+    expect(so.toasts.at(-1)).toBe('"go" won\'t repeat: you sent something else.')
+  }
+  for (const text of [
+    'continue',
+    ' continue \n',
+    'My note.\n\ncontinue',
+    'continue, but only in src',
+    'continue.',
+  ]) {
+    expect([text, await tries('go', text)]).toEqual([text, true])
+  }
+})
+
+test('one whose blanks are filled in the message box repeats too', async ($, on) => {
+  const so = await open($, stage(on, { prompts: SHORT }))
+  const ui = await $.ui.mount({ ...LINE, surface: 'desktop' })
+  const leave = async (name: string) => {
+    await ui.press({ key: 'open-prompts' })
+    await ui.press({ key: `use:${name}` })
+    await ui.press({ key: 'as-is' })
+  }
+  await leave('say')
+  await type($, 'Say hello please')
+  await answers($)
+  await rest(so)
+  expect(so.sent.at(-1)?.text).toBe('Say hello please')
+  expect(again(so, 1)).toBe(1)
+  await run($, 'p-stop')
+
+  // Its words in another order are not it, and a long message is read through quickly.
+  await leave('say')
+  const before = Date.now()
+  await type($, `${'Say it\n'.repeat(50_000)}`)
+  expect(Date.now() - before).toBeLessThan(2000)
+  expect(so.toasts.at(-1)).toMatch(/you sent something else/)
+  await answers($)
+
+  // Nothing is promised of one that no message could be told by.
+  await leave('task')
+  expect(so.toasts.at(-1)).toMatch(/won't repeat this way/)
+  await ui.unmount()
+})
+
+describe('sent behind another answer', () => {
+  test('it starts anew when that one is interrupted', async ($, on) => {
+    const so = await open($, stage(on, { prompts: PROMPTS }))
+    await run($, 'p', 'fix')
+    await begins($)
+    await type($, 'Fix the next failing test.', `t${turns}`)
+    await ends($, 'aborted')
+    await so.clock.advance(1000)
+    await begins($)
+    await so.clock.advance(60_000)
+    expect(so.sent.length).toBe(1)
+    await ends($)
+    await rest(so)
+    expect(so.sent.length).toBe(2)
+    // From here on an interruption is its own.
+    await begins($)
+    await ends($, 'aborted')
+    expect(so.toasts.at(-1)).toMatch(/you interrupted Claude/)
+  })
+
+  test('it waits for a message where Claude Code takes nothing after a stop', async ($, on) => {
+    on('ui.render', { component: 'AbovePrompt' }, ($, e) => {
+      const { Box } = $.ui.resolve(e)
+
+      return <Box key="none" />
+    })
+    const so = await open($, stage(on, { prompts: PROMPTS }))
+    const ui = await $.ui.mount({ ...LINE, surface: 'desktop' })
+    const held = 'Repeating fix · run 1 of 3 · waits for your message'
+    const interrupt = async () => {
+      await run($, 'p', 'fix')
+      await begins($)
+      await type($, 'Fix the next failing test.', `t${turns}`)
+      await ends($, 'aborted')
+      so.refusal = 'the session was stopped and nobody has sent input since'
+      await answers($)
+      await rest(so)
+      await rest(so)
+      expect(await ui.find({ text: held })).toBeDefined()
+      expect(so.toasts.at(-1)).toMatch(/^"fix" is in the prompt box/)
+      so.refusal = undefined
+    }
+    await interrupt()
+    expect(so.sent.length).toBe(1)
+    await type($, 'Go on.')
+    await begins($)
+    expect(await ui.find({ text: 'Repeating fix · run 1 of 3' })).toBeDefined()
+    await ends($)
+    await rest(so)
+    expect(so.sent.length).toBe(3)
+    expect(await ui.find({ text: 'Repeating fix · run 2 of 3' })).toBeDefined()
+    // A later refusal is no longer about that stop.
+    so.refusal = 'a limit was reached'
+    await answers($)
+    await rest(so)
+    expect(so.toasts.at(-1)).toBe('Stopped repeating "fix": a limit was reached')
+    so.refusal = undefined
+
+    await interrupt()
+    expect(await run($, 'p-stop')).toBe('"fix" won\'t be sent again.')
+    await ui.unmount()
+  })
+
+  test('it ends when nothing starts after that', async ($, on) => {
+    const so = await open($, stage(on, { prompts: PROMPTS }))
+    await run($, 'p', 'fix')
+    await begins($)
+    await type($, 'Fix the next failing test.', `t${turns}`)
+    await ends($, 'aborted')
+    await rest(so)
+    expect(so.toasts.at(-1)).toBe('Stopped repeating "fix": you interrupted Claude.')
+    expect(so.sent.length).toBe(1)
+  })
+
+  test('it goes on when that answer took it in', async ($, on) => {
+    const so = await open($, stage(on, { prompts: PROMPTS }))
+    await run($, 'p', 'fix')
+    await begins($)
+    await type($, 'Fix the next failing test.', `t${turns}`)
+    await ends($)
+    await rest(so)
+    expect(so.sent.length).toBe(2)
+  })
+})
+
+/** Has the next prompt wait for Claude, until the answer is called. */
+const hold = (so: Stage) => {
+  let free = () => {}
+  so.busy = new Promise(resolve => {
+    free = resolve
+  })
+
+  return () => {
+    so.busy = undefined
+    free()
+  }
+}
+
+test('stopped while its first run waits for Claude, nothing more is promised', async ($, on) => {
+  const so = await open($, stage(on, { prompts: PROMPTS }))
+  const ui = await $.ui.mount({ ...LINE, surface: 'desktop' })
+  await ui.press({ key: 'open-prompts' })
+  const free = hold(so)
+  const sending = ui.press({ key: 'send:fix' })
+  for (let tries = 0; tries < 100 && so.sent.length === 0; tries++) {
+    await ui.redraw()
+  }
+  expect(await run($, 'p-stop')).toBe(
+    '"fix" goes one last time, as it was on its way already.',
+  )
+  free()
+  await sending
+  for (let tries = 0; tries < 100 && so.toasts.length === 0; tries++) {
+    await ui.redraw()
+  }
+  expect(so.toasts).toEqual(['Sent "fix".'])
+  await answers($)
+  await rest(so)
+  expect(so.sent.length).toBe(1)
+  await ui.unmount()
+})
+
+test('a later run that waits is not taken for the answer before it', async ($, on) => {
+  const so = await open($, stage(on, { prompts: PROMPTS }))
+  await send($, so, 'fix')
+  await answers($)
+  const free = hold(so)
+  await rest(so)
+  expect(so.sent.length).toBe(2)
+  // The person got a message in first, and interrupts the answer to that one.
+  await begins($)
+  await ends($, 'aborted')
+  expect(so.toasts.join()).not.toMatch(/Stopped/)
+  expect(await run($, 'p-stop')).toMatch(/goes one last time/)
+  free()
+  await answers($)
+  await rest(so)
+  expect(so.sent.length).toBe(2)
+})
+
+test('what is changed about a prompt goes for the one that repeats', async ($, on) => {
+  const so = await open($, stage(on, { prompts: PROMPTS }))
+  const ui = await $.ui.mount({ ...LINE, surface: 'desktop' })
+  const pick = async (value: string, name?: string) => {
+    const all = [
+      ...(await ui.findAll({ type: 'Select' })),
+      ...(await ui.findAll({ type: 'Input' })),
+    ]
+    const key = (start: string) => all.find(one => one.key?.startsWith(start))!.key!
+    await ui.select({ key: key('repeat:'), value })
+    if (name !== undefined) {
+      await ui.input({ key: key('name:'), text: name, kind: 'change' })
+    }
+    await ui.press({ key: 'save' })
+  }
+  await ui.press({ key: 'open-prompts' })
+
+  // Off.
+  await send($, so, 'forever')
+  await ui.press({ key: 'open-prompts' }).catch(() => undefined)
+  await ui.press({ key: 'edit:forever' })
+  await pick('')
+  expect(so.toasts.at(-1)).toBe('Saved "forever". It stopped repeating.')
+  await answers($)
+  await rest(so)
+  expect(so.sent.length).toBe(1)
+
+  // Another name and another number: it goes on under those.
+  await send($, so, 'fix')
+  await ui.press({ key: 'open-prompts' }).catch(() => undefined)
+  await ui.press({ key: 'edit:fix' })
+  await pick('5', 'mend')
+  expect(await ui.find({ text: 'Repeating mend · run 1 of 5' })).toBeDefined()
+
+  // Deleted, by button and by command.
+  await ui.press({ key: 'edit:mend' })
+  await ui.press({ key: 'delete' })
+  expect(so.toasts.at(-1)).toMatch(/It stopped repeating/)
+  await answers($)
+  await rest(so)
+  expect(so.sent.length).toBe(2)
+  await run($, 'p', 'file')
+  await type($, 'Go on with @TODO.md and nothing else')
+  expect(await run($, 'p-del', 'file')).toMatch(/It stopped repeating/)
+  await answers($)
+  await rest(so)
+  expect(so.sent.length).toBe(3)
+  await ui.unmount()
+})
+
+test('/p-stop works where the library can not be read', async ($, on) => {
+  const so = await open($, stage(on, { prompts: PROMPTS }))
+  await send($, so, 'forever')
+  await answers($)
+  so.isStoreLost = true
+  expect(await run($, 'p-stop')).toBe('"forever" won\'t be sent again.')
+  so.isStoreLost = false
+  await rest(so)
+  expect(so.sent.length).toBe(1)
+})
+
+test('while it repeats, no page is nested deeper than the desktop app draws', async ($, on) => {
+  type Node = string | { type: string; children?: Node[] }
+  const depth = (node: Node): number =>
+    typeof node === 'string' ? 0 : 1 + Math.max(0, ...(node.children ?? []).map(depth))
+  const some = PROMPTS.map(one => ({ ...one, tags: ['a'], isPinned: true }))
+  const so = await open(
+    $,
+    stage(on, { prompts: some, prefs: { hasBar: true }, isDetailed: true }),
+  )
+  await send($, so, 'forever')
+  for (const bodyColumns of [45, 90, 200]) {
+    const props = { ...LINE.props, bodyColumns }
+    const ui = await $.ui.mount({ ...LINE, surface: 'desktop', props })
+    const check = async () => {
+      expect(depth((await ui.drawn()) as Node)).toBeLessThanOrEqual(6)
+      expect(await ui.find({ key: 'repeat-stop' })).toBeDefined()
+    }
+    await check()
+    await ui.press({ key: 'open-usage' })
+    await check()
+    await ui.press({ key: 'page-prompts' })
+    await check()
+    for (const [key, back] of [
+      ['new', 'cancel'],
+      ['transfer', 'back'],
+      ['settings', 'back'],
+    ] as const) {
+      await ui.press({ key })
+      await check()
+      await ui.press({ key: back })
+    }
+    await ui.press({ key: 'close' })
+    await ui.unmount()
+  }
 })

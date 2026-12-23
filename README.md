@@ -90,9 +90,10 @@ The number counts every run, the first one too. It stops by itself when:
 - you interrupt Claude
 - an answer ends in an error, or Claude declines
 - your session, weekly or monthly spend limit is 95% used, so that it doesn't run on into credits while you're away
+- you turn **Repeat** off for that prompt, or delete it
 - the chat is closed, cleared or started again
 
-**Every run counts toward your usage**, so start with a small number. A message you send in between is answered first, and the repeating goes on after it. It also waits for agents that Claude left at work. It is one prompt at a time: starting another takes the place of the first.
+**Every run counts toward your usage**, so start with a small number. A message you send in between is answered first, and the repeating goes on after it. If you send a repeating prompt while Claude is still answering something else and interrupt that answer, the prompt runs once and then waits for your next message before it goes on. It also waits for agents that Claude left at work. It is one prompt at a time: starting another takes the place of the first.
 
 A command, such as `/compact`, can't repeat, and neither can a project's prompt: save a copy of that one first. A file you mention with `@` is attached only the first time; after that, Claude reads the file itself.
 
@@ -103,7 +104,7 @@ A command, such as `/compact`, can't repeat, and neither can a project's prompt:
 - **Pin** prompts to the top. A setting puts the pinned ones above the message box as buttons.
 - **History** keeps up to 10 earlier versions of a prompt's text, fewer when they are very long. Bring one back with a press.
 - **Trash** keeps the last 50 prompts you deleted, for up to 30 days.
-- **Unsaved edits** wait at the top of the list if you open something else halfway.
+- **Unsaved edits** wait at the top of the list if you open something else halfway, each on a row of its own.
 - **Improve with Claude** suggests a clearer wording. Nothing changes until you take it. It makes one request to a Sonnet model on your own account.
 
 ### Share prompts with a project

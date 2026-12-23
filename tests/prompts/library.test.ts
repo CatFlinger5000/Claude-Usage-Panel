@@ -315,3 +315,15 @@ test('the trash lets go after 30 days, also when nothing else is deleted', () =>
   expect(library.trash.map(one => one.prompt.name)).toEqual(['d29'])
   expect(isDamaged).toBe(false)
 })
+
+test('no two prompts ever share a name', () => {
+  const library = from(['a', 'One.'], ['b', 'Two.'])
+  // Another session took the new name meanwhile.
+  expect(names(save(library, { name: 'b', text: 'One.' }, 2, 'a').prompts)).toEqual(['b-2', 'b'])
+  // The one being edited is gone, and its new name is there already.
+  const gone = save(library, { name: 'b', text: 'Three.' }, 2, 'c')
+  expect(names(gone.prompts)).toEqual(['a', 'b'])
+  expect(gone.prompts[1]?.versions.map(old => old.text)).toEqual(['Two.'])
+  // Gone, and its name is free: it is saved anew.
+  expect(names(save(library, { name: 'c', text: 'Three.' }, 2, 'c').prompts)).toEqual(['a', 'b', 'c'])
+})

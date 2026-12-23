@@ -58,6 +58,11 @@ test('it goes in at the caret, on lines of its own', async ($, on) => {
   so.box = { text: 'First. Last.', cursor: 6 }
   await run($, 'p-clean-up')
   expect(so.box.text).toBe('First.\n\nTidy the code. Last.')
+
+  // Words right after the caret keep their distance too, and the caret stays before them.
+  so.box = { text: 'my own note', cursor: 0 }
+  await run($, 'p-clean-up')
+  expect(so.box).toEqual({ text: 'Tidy the code.\n\nmy own note', cursor: 14 })
 })
 
 test('words after the command fill the blanks', async ($, on) => {
@@ -277,6 +282,9 @@ test('a backup goes out and comes in', async ($, on) => {
     /already there/,
   )
   expect(await run($, 'p-export', 'notes.md')).toMatch(/^Give a folder/)
+  // One that is there is a folder, whatever its name looks like.
+  so.files.set('/home/joe.smith/hello.txt', 'hi')
+  expect(await run($, 'p-export', '/home/joe.smith')).toMatch(/^Wrote \d Markdown files? to \/home\/joe\.smith\./)
   await run($, 'p-del', 'explain')
   await run($, 'p-save', 'clean-up Changed')
   expect(await run($, 'p-import', '~/info-plus-prompts-2026-01-02.json')).toBe(

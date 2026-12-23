@@ -159,6 +159,8 @@ export type PromptDraft = {
 
 /** The prompt that is being sent again each time Claude finishes. */
 export type Repeat = {
+  /** Tells this one from another of the same name, before it or after. */
+  id: number
   name: string
   /** The message as it was first sent. */
   text: string
@@ -169,10 +171,19 @@ export type Repeat = {
   /** Whether Claude is done and the next run waits for its time. */
   isResting: boolean
   restsUntil: number
+  /** The turn that was under way when the first one was sent: its end is not a run's. */
+  behind?: string
+  /** Why it ends when it is due, unless Claude starts on something before that. */
+  doubt?: string
+  /** The person interrupted the answer before it, and has sent nothing since. */
+  isAfterStop?: boolean
+  /** Claude Code takes the next one only after a message of the person's own. */
+  isHeld?: boolean
 }
 
 /** An edit that something else took the place of before it was saved. */
 export type ParkedDraft = {
+  id: number
   name: string | null
   was: PromptDraft | null
   draft: PromptDraft
@@ -241,7 +252,7 @@ declare module 'claude-code' {
       promptView: Shaped<PromptView>
       promptFilter: Shaped<PromptFilter>
       promptDraft: Shaped<PromptDraft>
-      promptParked: Shaped<ParkedDraft | null>
+      promptParked: Shaped<ParkedDraft[]>
       promptAnswers: Shaped<Record<string, string>>
       lastSent: string
       promptRepeat: Shaped<Repeat | null>

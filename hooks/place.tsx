@@ -4,6 +4,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, RenderChildren, RenderInput } from 'claude-code'
 
 import type { Page, Place } from '../types'
+import { keepTyped } from './prompts/state'
 
 export const PANE = 'info'
 export const TITLE = 'Info+'
@@ -17,7 +18,13 @@ export async function getPlace($: EngineInterface): Promise<Place> {
   return read($, place)
 }
 
+// How often a page was opened, closed or turned.
+let turns = 0
+export const countTurns = (): number => turns
+
 export async function setPlace($: EngineInterface, next: Partial<Place>): Promise<void> {
+  turns++
+  await keepTyped($)
   await update($, place, now => ({ ...now, ...next }))
 }
 

@@ -7,7 +7,7 @@ import type { Site } from './place'
 import { COMMANDS, runCommand, say, swapInline } from './prompts/commands'
 import { addCommands, bringPrompts, isOwnCommand, loadProject, reason, refresh } from './prompts/keep'
 import { heard, sendDue, startClean, turnBegan, turnEnded } from './prompts/repeat'
-import { getPrefs, setLastSent } from './prompts/state'
+import { getPrefs, keepTyped, setLastSent } from './prompts/state'
 import { setInteractive } from './prompts/use'
 import { backToList, drawMenu, drawPinned, drawPrompts, drawRepeat } from './prompts/view'
 import { savedAs } from './saved'
@@ -724,12 +724,15 @@ async function setBalance($: EngineInterface, text: string): Promise<boolean> {
 async function draw($: EngineInterface, e: Site) {
   const isLine = e.component !== 'Pane'
   const { line, pane } = await getPlace($)
-  if ((isLine ? line : pane) !== 'prompts' || (e.component === 'Pane' && e.props.placement === 'widget')) return drawUsage($, e, line !== null)
+  // First on the page and not around it: the desktop app leaves out what is nested too deep.
+  const repeat = e.component === 'Pane' ? undefined : await drawRepeat($, e, line !== null)
+  if ((isLine ? line : pane) !== 'prompts' || (e.component === 'Pane' && e.props.placement === 'widget')) return drawUsage($, e, line !== null, repeat)
   // Nothing of the figures is read here, so that none that moves has a form drawn anew.
   const { Box, apart } = look($, e)
   const { rows, right } = await drawPrompts($, e)
   return (
     <Box flexDirection="column" paddingX={1} paddingY={isLine ? 0.5 : 0} rowGap={apart}>
+      {repeat}
       {header($, e, 'prompts', page => (page === 'prompts' ? backToList($) : turn($, isLine, page)), { right })}
       {rows}
     </Box>
@@ -748,7 +751,7 @@ function stacked($: EngineInterface, e: RenderInput<'AbovePrompt'>, rows: (Rende
   )
 }
 
-async function drawUsage($: EngineInterface, e: Site, isOpen: boolean) {
+async function drawUsage($: EngineInterface, e: Site, isOpen: boolean, repeat?: RenderElement) {
   const { Box, Text, Button, Input, Link, heading, caption, isTerminal, isWide, abreast, width, apart, flush } = look($, e)
   const seat = e.component === 'Pane' ? e.props.placement : 'line'
   const Svg = e.surface === 'terminal' ? undefined : $.ui.resolve(e).Svg
@@ -822,13 +825,7 @@ async function drawUsage($: EngineInterface, e: Site, isOpen: boolean) {
         </Box>
       </Box>
     )
-    if (!pinned) return line
-    return (
-      <Box flexDirection="column" rowGap={0.5} width="100%">
-        {pinned}
-        {line}
-      </Box>
-    )
+    return stacked($, e, [repeat, pinned, line])
   }
 
   // Above the prompt, and as the desktop app's small widget, there is room for a few
@@ -1147,7 +1144,7 @@ async function drawUsage($: EngineInterface, e: Site, isOpen: boolean) {
     row('Sessions', short(life.sessions)),
     s.costBefore !== undefined && s.replies > 0 && row('Cost per reply', usd(Math.max(0, s.costUsd - s.costBefore) / s.replies)),
     costed > 0 && row('Cost per session', usd(life.costUsd / costed)),
-    life.costSince && row('Costs since', day(life.costSince)),
+    life.costSince && row('Counting cost since', day(life.costSince)),
     versionText !== '' && row('Version', versionText),
   ].filter(Boolean)
   const table = (rows: RenderChildren[]) => (
@@ -1231,6 +1228,7 @@ async function drawUsage($: EngineInterface, e: Site, isOpen: boolean) {
     return (
       <Box flexDirection="column" paddingX={1} paddingY={seat === 'line' ? 0.5 : 0} rowGap={apart}>
         {[
+          repeat,
           top,
           settings,
           ...limits,
@@ -1251,6 +1249,7 @@ async function drawUsage($: EngineInterface, e: Site, isOpen: boolean) {
   return (
     <Box flexDirection="row" flexWrap="wrap" paddingX={1} paddingY={seat === 'line' ? 0.5 : 0} columnGap={4} rowGap={isTerminal ? 0 : 1}>
       {[
+        repeat,
         top,
         settings,
         column('limits', limits),
@@ -1314,8 +1313,12 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.surface === 'desktop') {
       sawLine(e.requestId)
-      if (e.props.hasSurvey || e.props.isCollapsed) return next(e)
-      return stacked($, e, [await drawRepeat($, e), await draw($, e)]) ?? next(e)
+      if (e.props.hasSurvey || e.props.isCollapsed) {
+        // The page is off the screen for a while, with whatever is being typed on it.
+        void quietly($, () => keepTyped($))
+        return next(e)
+      }
+      return (await draw($, e)) ?? next(e)
     }
     const isDocking = e.viewport?.isFullscreen
     if (!isOffered && (e.surface === 'terminal' ? isDocking === true : isDocking !== false)) {
@@ -1426,7 +1429,7 @@ export const register: Register = on => {
     // What /p-save saves when it is given no prompt.
     if (isTyped) {
       await quietly($, () => setLastSent($, () => text))
-      await quietly($, () => heard($, text))
+      await quietly($, () => heard($, text, e.turnId))
     }
     if (!NOT_THE_PERSON.has(e.origin.kind)) {
       await quietly($, async () => {
@@ -1494,7 +1497,7 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
-    if (!e.agentId) await quietly($, () => turnEnded($, e.reason))
+    if (!e.agentId) await quietly($, () => turnEnded($, e.reason, e.turnId))
     const u = e.usage
     if (u) {
       const used = tokensOf(u)
@@ -1551,5 +1554,5 @@ export const register: Register = on => {
 
   // Drawn as Claude's own Usage page is: plain headings, dim captions, blue bars, and
   // color otherwise kept for what needs a look.
-  on('ui.render', { component: 'Pane', requestId: PANE }, ($, e) => draw($, e))
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e, next) => (await draw($, e)) ?? next(e))
 }

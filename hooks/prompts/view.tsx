@@ -39,7 +39,7 @@ import {
   summary,
   tagsOf,
 } from './library'
-import { stopRepeat } from './repeat'
+import { follow, stopRepeat } from './repeat'
 import { STARTERS } from './starters'
 import {
   NO_FILTER,
@@ -69,6 +69,8 @@ const PAGE = { wide: { Pane: 20, AbovePrompt: 6 }, narrow: { Pane: 10, AboveProm
 /** Tags shown side by side; more of them go in a menu. */
 const CHIPS = 8
 const TRASH_ROWS = 50
+/** Edits that were left unsaved, shown over the list. */
+const UNSAVED = 3
 /** How much of a prompt its form shows. */
 const FORM_LINES = 6
 const PINNED = 6
@@ -279,21 +281,25 @@ async function drawList($: EngineInterface, e: Site): Promise<Drawn> {
   const { sort } = await getPrefs($)
   const { query, initial, tag, page, form } = await getFilter($)
   const held = await getParked($)
-  const unsaved =
-    held !== null &&
-    buttons('unsaved', [
-      <Text color="warning" key="held">
-        {`Not saved: ${held.name ?? 'your new prompt'}`}
-      </Text>,
-      <Button key="resume" label="Go on editing" onPress={() => resume($)} />,
-      quiet('discard', 'Discard', () => setParked($, () => null)),
-    ])
+  // The last ones first; as one goes, the next takes its place.
+  const unsaved = [
+    ...held.slice(0, UNSAVED).map((one, at) =>
+      buttons(`unsaved-${one.id}`, [
+        <Text color="warning" key="held">
+          {`Not saved: ${one.name ?? 'your new prompt'}`}
+        </Text>,
+        <Button key={at === 0 ? 'resume' : `resume-${at + 1}`} label="Go on editing" onPress={() => resume($, one.id)} />,
+        quiet(at === 0 ? 'discard' : `discard-${at + 1}`, 'Discard', () => setParked($, all => all.filter(each => each.id !== one.id))),
+      ]),
+    ),
+    held.length > UNSAVED && caption(`And ${held.length - UNSAVED} more that are not saved.`),
+  ]
   const bin = trash.length > 0 && quiet('trash', `Trash (${trash.length})`, () => show($, { at: 'trash', isSure: false }))
 
   if (prompts.length === 0 && shared.length === 0) {
     return {
       rows: [
-        unsaved,
+        ...unsaved,
         group('none', [
           <Text weight="semibold" key="title">
             No prompts yet.
@@ -374,7 +380,7 @@ async function drawList($: EngineInterface, e: Site): Promise<Drawn> {
   return {
     right: <Button key="new" label={isWide ? 'New prompt' : 'New'} hotkey="n" onPress={() => openNew($)} />,
     rows: [
-      unsaved,
+      ...unsaved,
       <Box flexDirection={isWide ? 'row' : 'column'} alignItems={isWide ? 'center' : undefined} columnGap={2} rowGap={isTerminal ? 0 : 1} key="find">
         <Box flexDirection="column" flexGrow={isWide ? 1 : undefined} flexShrink={isWide ? 1 : undefined} key="search-field">
           <Input
@@ -634,8 +640,9 @@ async function drawEditor($: EngineInterface, e: Site, form: ViewAt<'edit'>): Pr
 export async function throwAway($: EngineInterface, name: string): Promise<boolean> {
   const isGone = await attempt($, (from, now) => remove(from, name, now))
   if (isGone) {
+    const isEnded = await follow($, name, { name, most: 0 })
     await show($, { at: 'list' })
-    $.ui.toast(`"${name}" is in the trash for ${TRASH_DAYS} days.`)
+    $.ui.toast(`"${name}" is in the trash for ${TRASH_DAYS} days.${isEnded ? ' It stopped repeating.' : ''}`)
   }
 
   return isGone
@@ -930,8 +937,11 @@ async function drawSettings($: EngineInterface, e: Site): Promise<RenderChildren
   ]
 }
 
-/** The prompt that is repeating, how far it is, and the way to stop it. */
-export async function drawRepeat($: EngineInterface, e: RenderInput<'AbovePrompt'>): Promise<RenderElement | undefined> {
+/**
+ * The prompt that is repeating, how far it is, and the way to stop it. `isInside` is for a
+ * page that has this as its first row, and room of its own at the sides.
+ */
+export async function drawRepeat($: EngineInterface, e: RenderInput<'AbovePrompt'>, isInside = false): Promise<RenderElement | undefined> {
   const now = await getRepeat($)
   if (now === null) {
     return undefined
@@ -939,13 +949,14 @@ export async function drawRepeat($: EngineInterface, e: RenderInput<'AbovePrompt
   const { Box, Text, Button } = $.ui.resolve(e)
   const isDesktop = e.surface === 'desktop'
   const run = now.most === ENDLESS ? `run ${now.runs}` : `run ${now.runs} of ${now.most}`
+  const next = now.isHeld ? 'waits for your message' : now.isResting && now.doubt === undefined && 'the next one goes soon'
 
   return (
-    <Box flexDirection="row" alignItems="center" columnGap={1} paddingX={isDesktop ? 1 : 0} width="100%" key="repeat">
+    <Box flexDirection="row" alignItems="center" columnGap={1} paddingX={isDesktop && !isInside ? 1 : 0} width="100%" key="repeat">
       <Text color="suggestion">↻</Text>
       <Box flexGrow={1} flexShrink={1} width={10} key="about">
         <Text size="caption" dimColor wrap="truncate" tabular>
-          {[`Repeating ${now.name}`, run, now.isResting && 'the next one goes soon'].filter(Boolean).join(' · ')}
+          {[`Repeating ${now.name}`, run, next].filter(Boolean).join(' · ')}
         </Text>
       </Box>
       <Box flexShrink={0} key="stop">

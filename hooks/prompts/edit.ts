@@ -4,6 +4,7 @@ import type { EngineInterface } from 'claude-code'
 import type { PromptDraft, PromptLibrary, PromptView, SavedPrompt } from '../../types'
 import { change, load, reason, syncCommands } from './keep'
 import { freeName, goBack, problemWith, readRepeat, readTags, save, slug } from './library'
+import { follow } from './repeat'
 import {
   NO_DRAFT,
   getDraft,
@@ -112,11 +113,11 @@ export async function editSaved($: EngineInterface, name: string): Promise<void>
   }
 }
 
-/** Goes on with the edit that was put aside. */
-export async function resume($: EngineInterface): Promise<void> {
-  const held = await getParked($)
-  if (held !== null) {
-    await setParked($, () => null)
+/** Goes on with an edit that was put aside. */
+export async function resume($: EngineInterface, id: number): Promise<void> {
+  const held = (await getParked($)).find(one => one.id === id)
+  if (held !== undefined) {
+    await setParked($, all => all.filter(one => one.id !== id))
     await openEditor($, held.name, held.draft, held.was)
   }
 }
@@ -170,8 +171,25 @@ export async function looksSecret($: EngineInterface, text: string): Promise<boo
   }
 }
 
-/** Saves the open editor's fields, or says in the form what is in the way. */
+let isSaving = false
+
+/**
+ * Saves the open editor's fields, or says in the form what is in the way. A second
+ * press while it does is the same press: under a new name it would save another prompt.
+ */
 export async function saveEditor($: EngineInterface, isSure: boolean): Promise<void> {
+  if (isSaving) {
+    return
+  }
+  isSaving = true
+  try {
+    await saveFields($, isSure)
+  } finally {
+    isSaving = false
+  }
+}
+
+async function saveFields($: EngineInterface, isSure: boolean): Promise<void> {
   const form = await getView($)
   if (form.at !== 'edit') {
     return
@@ -212,6 +230,7 @@ export async function saveEditor($: EngineInterface, isSure: boolean): Promise<v
 
     return
   }
+  const repeat = readRepeat(typed.repeat)
   const isSaved = await attempt($, (from, now) =>
     save(
       from,
@@ -220,15 +239,21 @@ export async function saveEditor($: EngineInterface, isSure: boolean): Promise<v
         text: typed.text,
         description: typed.description,
         tags: readTags(typed.tags),
-        repeat: readRepeat(typed.repeat),
+        repeat,
       },
       now,
       form.name ?? undefined,
     ),
   )
   if (isSaved) {
+    const isEnded =
+      form.name !== null && (await follow($, form.name, { name, most: repeat }))
     await show($, { at: 'list' })
-    $.ui.toast(`Saved "${name}". Use it with /p ${name}`)
+    $.ui.toast(
+      isEnded
+        ? `Saved "${name}". It stopped repeating.`
+        : `Saved "${name}". Use it with /p ${name}`,
+    )
   }
 }
 

@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.7.1
+
+Fixes for Repeat:
+
+- A short prompt such as `continue` no longer starts to repeat because its words turn up in another message, and a short one with blanks now repeats when you fill them in the message box.
+- Turning Repeat off, or deleting the prompt, stops it if it is repeating. A new name or number of runs counts at once.
+- Interrupting the answer before it no longer ends a repeating prompt that waits behind it. That one runs, and the next goes after your next message, since Claude Code lets no mod send anything between Esc and then.
+- `/p-stop` works even when the library can't be read, and says so when one last run is already on its way.
+- In the desktop app, parts of a page could be left out while a prompt repeats.
+
+Other fixes:
+
+- What you typed in the editor, a form or the search box is still there after you close the page, turn to Usage or move to the side panel.
+- Each unsaved edit is kept, not only the last one.
+- A prompt that had to wait for Claude no longer closes the page you have gone on to.
+- Pressing **Save** twice on a new name makes one prompt, not two.
+- A choice starts on its default when the prompt names that somewhere else.
+- A prompt put in front of other text in the message box gets an empty line after it.
+- `/p-export` takes a folder with a dot in its name, such as `/home/joe.smith`.
+- On the usage page, "Costs since" is now "Counting cost since": it is the day the count began. The total is under **Cost**, as **All time**.
+
 ## 0.7.0
 
 - **Repeat**: any saved prompt can be sent again each time Claude finishes, 3 to 50 times or until you stop it. Set it under **Edit**. A row above the message box shows how far it is, with a button to stop it, and `/p-stop` does the same. It stops by itself when you interrupt Claude, when an answer fails, and when a plan limit is 95% used.

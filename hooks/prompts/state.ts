@@ -55,12 +55,12 @@ const answers = atom(
     shape: 'answers-1',
   },
 )
-const parked = atom({ plugin: 'info-plus', key: 'promptParked' } as const, null, {
-  shape: 'parked-1',
+const parked = atom({ plugin: 'info-plus', key: 'promptParked' } as const, [], {
+  shape: 'parked-2',
 })
 const lastSent = atom({ plugin: 'info-plus', key: 'lastSent' } as const, '')
 const repeating = atom({ plugin: 'info-plus', key: 'promptRepeat' } as const, null, {
-  shape: 'repeat-1',
+  shape: 'repeat-2',
 })
 
 // A drawing that calls a `get` is drawn again when that value is next set.
@@ -106,7 +106,17 @@ export async function setView(
   $: EngineInterface,
   change: (now: PromptView) => PromptView,
 ): Promise<void> {
-  await update($, view, change)
+  let isLeft = false
+  await update($, view, now => {
+    const next = change(now)
+    isLeft = now.at === 'list' && next.at !== 'list'
+
+    return next
+  })
+  // The search box is gone from the page, and is to come back with its words.
+  if (isLeft) {
+    await keepSearch($)
+  }
 }
 
 export async function getFilter($: EngineInterface): Promise<PromptFilter> {
@@ -131,13 +141,48 @@ export async function setDraft(
   await update($, draft, change)
 }
 
-export async function getParked($: EngineInterface): Promise<ParkedDraft | null> {
+/** What was typed in the search box is what it is drawn with next. */
+async function keepSearch($: EngineInterface): Promise<void> {
+  const { query, initial } = await read($, filter)
+  if (query !== initial) {
+    await update($, filter, now => ({ ...now, initial: now.query }))
+  }
+}
+
+/**
+ * A field shows what it is drawn with until it is typed in, so one that leaves the
+ * screen and comes back would show its first text again. Called whenever the page is
+ * opened, closed or turned, this has each come back with what was typed.
+ */
+export async function keepTyped($: EngineInterface): Promise<void> {
+  await keepSearch($)
+  const now = await read($, view)
+  if (now.at === 'edit') {
+    const typed = await read($, draft)
+    if (!isSameDraft(typed, now.initial)) {
+      await update($, view, one =>
+        one.at === 'edit' && one.form === now.form ? { ...one, initial: typed } : one,
+      )
+    }
+  } else if (now.at === 'fill') {
+    const typed = await read($, answers)
+    if (Object.keys(typed).some(key => typed[key] !== now.initial[key])) {
+      await update($, view, one =>
+        one.at === 'fill' && one.form === now.form
+          ? { ...one, initial: { ...one.initial, ...typed } }
+          : one,
+      )
+    }
+  }
+}
+
+export async function getParked($: EngineInterface): Promise<ParkedDraft[]> {
   return read($, parked)
 }
 
 export async function setParked(
   $: EngineInterface,
-  change: (now: ParkedDraft | null) => ParkedDraft | null,
+  change: (now: ParkedDraft[]) => ParkedDraft[],
 ): Promise<void> {
   await update($, parked, change)
 }
@@ -160,7 +205,15 @@ export async function park($: EngineInterface): Promise<void> {
   }
   const typed = await read($, draft)
   if (!isSameDraft(typed, now.was ?? NO_DRAFT)) {
-    await update($, parked, () => ({ name: now.name, was: now.was, draft: typed }))
+    const { name, was } = now
+    await update($, parked, all => {
+      const others = all.filter(
+        one => one.name !== name || !isSameDraft(one.draft, typed),
+      )
+      const id = Math.max(0, ...all.map(one => one.id)) + 1
+
+      return [{ id, name, was, draft: typed }, ...others]
+    })
   }
 }
 

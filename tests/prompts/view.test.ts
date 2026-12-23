@@ -641,3 +641,14 @@ test('Enter in the search box goes by what was typed', async ($, on) => {
   expect(so.box.text).toBe('Tidy the code.')
   await ui.unmount()
 })
+
+test('a new name pressed in twice is one prompt', async ($, on) => {
+  const { ui, type, kept } = await open($, on, 'desktop')
+  await ui.press({ key: 'edit:clean-up' })
+  await type('name', 'tidy-up')
+  await Promise.all([ui.press({ key: 'save' }), ui.press({ key: 'save' }).catch(() => undefined)])
+  const names = kept().prompts.map(each => each.name)
+  expect(names.filter(name => name === 'tidy-up').length).toBe(1)
+  expect(names).not.toContain('clean-up')
+  await ui.unmount()
+})

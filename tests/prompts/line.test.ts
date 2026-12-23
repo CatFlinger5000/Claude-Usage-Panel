@@ -327,3 +327,123 @@ test('starter prompts can be added one at a time', async ($, on) => {
   expect(await ui.find({ key: 'use:fix-bug' })).toBeDefined()
   await ui.unmount()
 })
+
+test('what was typed is there again after the page was closed, turned or covered', async ($, on) => {
+  const so = stage(on, { prompts: PROMPTS })
+  on('ui.render', { component: 'AbovePrompt' }, ($, e) => $.ui.resolve(e).Box({ key: 'none' }))
+  await begin($)
+  let ui = await $.ui.mount(LINE)
+  const field = async (start: string) =>
+    (await ui.findAll({ type: 'Input' })).find(each => each.key?.startsWith(`${start}:`))
+  const type = async (start: string, text: string) =>
+    ui.input({ key: (await field(start))?.key ?? '', text, kind: 'change' })
+  const value = async (start: string) => (await field(start))?.props['value']
+  const away = [
+    ['close', 'open-prompts'],
+    ['page-usage', 'page-prompts'],
+    ['dock', 'open-prompts'],
+  ] as const
+
+  await ui.press({ key: 'open-prompts' })
+  for (const [leave, back] of away) {
+    await ui.press({ key: 'edit:clean-up' })
+    await type('text', `Left by ${leave}`)
+    await ui.press({ key: leave })
+    await ui.press({ key: back })
+    expect(await value('text')).toBe(`Left by ${leave}`)
+    await ui.press({ key: 'cancel' })
+
+    await ui.press({ key: 'use:explain' })
+    await type('what', `tides, ${leave}`)
+    await ui.press({ key: leave })
+    await ui.press({ key: back })
+    expect(await value('what')).toBe(`tides, ${leave}`)
+    await ui.press({ key: 'cancel' })
+
+    // The list is still down to what the box says.
+    await type('search', 'tidy')
+    await ui.press({ key: leave })
+    await ui.press({ key: back })
+    expect(await value('search')).toBe('tidy')
+    expect(await ui.find({ key: 'use:explain' })).toBeUndefined()
+    await ui.press({ key: 'edit:clean-up' })
+    await ui.press({ key: 'cancel' })
+    expect(await value('search')).toBe('tidy')
+    await ui.press({ key: 'clear' })
+    expect(await value('search')).toBe('')
+  }
+
+  // A survey takes the page's place for a while.
+  await ui.press({ key: 'edit:clean-up' })
+  await type('text', 'Asked in between')
+  const asked = await $.ui.mount({
+    ...LINE,
+    requestId: 'covered',
+    props: { ...LINE.props, hasSurvey: true },
+  })
+  await so.clock.advance(100)
+  await asked.unmount()
+  await ui.unmount()
+  ui = await $.ui.mount(LINE)
+  expect(await value('text')).toBe('Asked in between')
+  await ui.unmount()
+})
+
+test('each unsaved edit is kept, and comes back or goes by itself', async ($, on) => {
+  const five = ['a', 'b', 'c', 'd', 'e'].map(name => one(name, `Text of ${name}.`))
+  stage(on, { prompts: five })
+  await begin($)
+  const ui = await $.ui.mount(LINE)
+  await ui.press({ key: 'open-prompts' })
+  const text = async () =>
+    (await ui.findAll({ type: 'Input' })).find(each => each.key?.startsWith('text:'))
+  for (const { name } of five) {
+    await ui.press({ key: `edit:${name}` })
+    await ui.input({ key: (await text())?.key ?? '', text: `More of ${name}`, kind: 'change' })
+    await ui.press({ key: 'page-prompts' })
+  }
+  expect(await ui.find({ text: 'Not saved: e' })).toBeDefined()
+  expect(await ui.find({ text: 'Not saved: c' })).toBeDefined()
+  expect(await ui.find({ text: 'Not saved: b' })).toBeUndefined()
+  expect(await ui.find({ text: 'And 2 more that are not saved.' })).toBeDefined()
+  await ui.press({ key: 'resume-2' })
+  expect((await text())?.props['value']).toBe('More of d')
+  await ui.press({ key: 'save' })
+  await ui.press({ key: 'discard' })
+  expect(await ui.find({ text: 'Not saved: e' })).toBeUndefined()
+  for (const name of ['c', 'b', 'a']) {
+    await ui.press({ key: 'resume' })
+    expect((await text())?.props['value']).toBe(`More of ${name}`)
+    await ui.press({ key: 'save' })
+  }
+  expect(await ui.find({ key: 'resume' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a prompt that waited for Claude leaves the page the person went on with', async ($, on) => {
+  const so = stage(on, { prompts: PROMPTS })
+  await begin($)
+  const ui = await $.ui.mount(LINE)
+  const sends = async (meanwhile: () => Promise<unknown>) => {
+    let free = () => {}
+    so.busy = new Promise(done => {
+      free = done
+    })
+    const before = so.sent.length
+    const sending = ui.press({ key: 'send:clean-up' })
+    for (let tries = 0; tries < 100 && so.sent.length === before; tries++) {
+      await ui.redraw()
+    }
+    await meanwhile()
+    free()
+    await sending
+  }
+  await ui.press({ key: 'open-prompts' })
+  await sends(async () => ui.press({ key: 'edit:explain' }))
+  expect(await ui.find({ key: 'save' })).toBeDefined()
+  await ui.press({ key: 'cancel' })
+  // Left as it was, it folds up as ever.
+  await sends(async () => undefined)
+  expect(await ui.find({ key: 'open-prompts' })).toBeDefined()
+  await ui.unmount()
+})

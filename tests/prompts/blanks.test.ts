@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { blanksOf, expand, fill, parse, share, usage } from '../../hooks/prompts/blanks'
+import { blanksOf, expand, fill, firstOf, parse, share, usage } from '../../hooks/prompts/blanks'
 
 const blanks = (text: string) => blanksOf(parse(text))
 const none = () => undefined
@@ -202,4 +202,17 @@ test('a pair inside quotes is part of the quoted value', () => {
 test('two backslashes are one, before a blank', () => {
   const { text } = fill(parse(String.raw`C:\\{{name}}\a \{{name}}`), { name: 'me' })
   expect(text).toBe(String.raw`C:\me\a {{name}}`)
+})
+
+test('a choice starts on the default, wherever the prompt names it', () => {
+  const first = (text: string) => {
+    const [blank] = blanksOf(parse(text))
+
+    return blank && [firstOf(blank), blank.options]
+  }
+  expect(first('{{size:small|large}}')).toEqual(['small', ['small', 'large']])
+  expect(first('{{size=large}} {{size:small|large}}')).toEqual(['large', ['small', 'large']])
+  expect(first('{{size=huge}} {{size:small|large}}')).toEqual(['huge', ['huge', 'small', 'large']])
+  expect(first('{{size=}} {{size:small|large}}')).toEqual(['small', ['small', 'large']])
+  expect(first('{{size=huge}}')).toEqual(['', []])
 })

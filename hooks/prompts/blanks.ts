@@ -177,16 +177,23 @@ export const blanksOf = (parts: readonly Part[]): PromptBlank[] => {
       continue
     }
     const fallback = known.fallback ?? blank.fallback
+    const options = known.options.length > 0 ? known.options : blank.options
+    // `{{size=huge}}` next to `{{size:small|large}}`: its default can be picked too.
+    const isOffered = options.length === 0 || !fallback || options.includes(fallback)
     blanks.set(blank.key, {
       ...known,
       hint: known.hint || blank.hint,
-      options: known.options.length > 0 ? known.options : blank.options,
+      options: isOffered ? options : [fallback, ...options],
       ...(fallback === undefined ? {} : { fallback }),
     })
   }
 
   return [...blanks.values()]
 }
+
+/** What a blank's field starts with: nothing, or the choice that counts unless changed. */
+export const firstOf = (blank: PromptBlank): string =>
+  blank.options.length === 0 ? '' : blank.fallback || (blank.options[0] ?? '')
 
 /** Whether a prompt can't go anywhere until the person has filled this in. */
 export const isRequired = (blank: PromptBlank): boolean =>

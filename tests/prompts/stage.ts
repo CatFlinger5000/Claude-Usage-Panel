@@ -17,6 +17,8 @@ export type Stage = {
   commands: string[]
   opened: string[]
   files: Map<string, string>
+  /** While true, nothing in the store can be read. */
+  isStoreLost: boolean
   /** Files that are there and can't be read. */
   locked: Set<string>
   /** While set, a sent prompt waits for it, as one does for a busy Claude. */
@@ -55,6 +57,7 @@ export const stage = (on: On, kept: Kept = {}): Stage => {
     opened: [],
     files: new Map(),
     locked: new Set(),
+    isStoreLost: false,
     busy: undefined,
     asked: [],
     refusal: undefined,
@@ -83,6 +86,9 @@ export const stage = (on: On, kept: Kept = {}): Stage => {
     }
   }
   on('store.get', (_, e) => {
+    if (so.isStoreLost) {
+      return { deny: 'the disk is gone' }
+    }
     const held = so.kept.get(e.key)
 
     return e.isVersioned

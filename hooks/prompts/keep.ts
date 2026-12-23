@@ -455,6 +455,14 @@ async function exportFolder(
     : `${done}\nLeft alone, as files with those names are already there: ${list(kept)}.`
 }
 
+async function isFolder($: EngineInterface, path: string): Promise<boolean> {
+  try {
+    return (await $.fs.stat(path)).kind === 'dir'
+  } catch {
+    return false
+  }
+}
+
 /**
  * Writes the library out: one JSON backup, or, for a folder, one Markdown file
  * per prompt. It never writes over a file. Answers what happened, in words.
@@ -468,7 +476,8 @@ export async function takeOut($: EngineInterface, typed: string): Promise<string
   const home = await homeFolder($)
   const path = readPath(typed, home)
   try {
-    if (path !== '' && !/\.\w{1,8}$/.test(path)) {
+    // `joe.smith` looks like a file, but may be a folder that is there.
+    if (path !== '' && (!/\.\w{1,8}$/.test(path) || (await isFolder($, path)))) {
       return await exportFolder(
         $,
         path.replace(/(?<=.)[\\/]+$/, ''),
@@ -476,7 +485,7 @@ export async function takeOut($: EngineInterface, typed: string): Promise<string
       )
     }
     if (path !== '' && !/\.json$/i.test(path)) {
-      return 'Give a folder for Markdown files, or a file name that ends in .json for a backup.'
+      return 'Give a folder for Markdown files, or a file name that ends in .json for a backup. A new folder with a dot in its name needs a / at its end.'
     }
     const backup = toBackup(from, now)
     if (path !== '') {

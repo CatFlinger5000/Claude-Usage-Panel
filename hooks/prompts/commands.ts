@@ -28,7 +28,7 @@ import {
   setFilter,
   setView,
 } from './state'
-import { stopRepeat } from './repeat'
+import { follow, stopRepeat } from './repeat'
 import type { Target } from './use'
 import { fillAuto, focusOn, openPrompts, start, targetNamed, targets } from './use'
 
@@ -198,10 +198,11 @@ async function runDelete($: EngineInterface, typed: string): Promise<CommandRunR
     )
   }
   await change($, (from, now) => remove(from, name, now))
+  const isEnded = await follow($, name, { name, most: 0 })
   await syncCommands($)
 
   return say(
-    `Deleted "${name}". It stays in the trash in /prompts for ${TRASH_DAYS} days.`,
+    `Deleted "${name}". It stays in the trash in /prompts for ${TRASH_DAYS} days.${isEnded ? ' It stopped repeating.' : ''}`,
   )
 }
 
@@ -210,6 +211,10 @@ export async function runCommand(
   command: string,
   args: string,
 ): Promise<CommandRunResult> {
+  if (command === 'p-stop') {
+    // Before anything is read: it has to work where the library can't be.
+    return say(await stopRepeat($))
+  }
   await refresh($)
   if (['prompts', 'p', 'p-send'].includes(command)) {
     await loadProject($)
@@ -232,8 +237,6 @@ export async function runCommand(
       return runUse($, args, 'insert')
     case 'p-send':
       return runUse($, args, 'send')
-    case 'p-stop':
-      return say(await stopRepeat($))
     case 'p-save':
       return runSave($, args)
     case 'p-del':
