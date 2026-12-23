@@ -10,6 +10,8 @@ A Claude Code mod that puts two things a press away, in one quiet line above the
 
 It used to be two mods, Usage Dial and Prompt Keeper. Have one of them? See [Moving from Usage Dial or Prompt Keeper](#moving-from-usage-dial-or-prompt-keeper).
 
+**Want it in every chat?** [Two steps](#in-every-chat), about a minute.
+
 **In the desktop app** it is one line above the message box: context, session and week with their circles, and the cost. **Usage** and **Prompts** open in the same place, and **Close** folds them up again. Pick a prompt and it goes in the message box, and the line folds up by itself. If you'd rather have a page beside the conversation, **Side panel** puts it there, under a tab that the app labels as a plugin's.
 
 **In a terminal** it is a pane beside the conversation, with both pages at its top. A pane fits its room: one column when docked, or up to four side by side in the full window.
@@ -110,23 +112,48 @@ The file's name is the prompt's name. A project's prompts only ever go in the me
 
 Needs Claude Code 2.1.339 or newer (`claude --version`).
 
-At the prompt of a Claude Code terminal session, including a cloud session:
+### In every chat
 
-```
-/plugin install info-plus --marketplace CatFlinger5000/Claude-Usage-Panel
-```
+Two steps, once each, cover every Claude Code chat you start.
 
-Answer `y` to add the marketplace, then press Enter to pick the user scope. It is there straight away, and in every session after that.
+**1. Add it to your Claude account.** This is for cloud chats, and for any terminal where you're signed in to Claude.
 
-In a terminal it opens by itself only where it fits beside the conversation: in Claude Code's fullscreen layout, at least 144 columns wide. Anywhere else, run `/info`. Where there is no room beside the conversation, it shows a short version above the prompt.
+1. Open [claude.ai/customize/plugins](https://claude.ai/customize/plugins).
+2. Choose **Add → Add marketplace → Add from a repository**, and enter `CatFlinger5000/Claude-Usage-Panel`.
+3. Under **Discover**, find Info+ and choose **Add**. Don't skip this one: the marketplace alone doesn't install anything.
 
-From a shell:
+**2. Install it on each computer you use.** This is for chats that the desktop app runs on that computer. In a terminal:
 
 ```bash
 claude plugin install info-plus --marketplace CatFlinger5000/Claude-Usage-Panel
 ```
 
-In the desktop app, where `/plugin` doesn't run: click + next to the message box, then Plugins → Add marketplace with `CatFlinger5000/Claude-Usage-Panel`, then Add plugin.
+Or in the desktop app: click + next to the message box, then Plugins → Add marketplace with `CatFlinger5000/Claude-Usage-Panel`, then Add plugin.
+
+Now start a new chat, as open ones don't change. In the desktop app, the line shows above the message box. Anywhere else, run `/info`.
+
+Good to know:
+
+- It works in Claude Code only. Ordinary Claude chats don't run mods.
+- Each cloud chat starts on a fresh machine, so there "All time" covers that chat alone, and your credit balance and saved prompts aren't there. Prompts in a project's `.claude/prompts` are.
+- Where a computer has both copies, the one installed on it is the one that runs.
+- If cloud chats still start without it, open your cloud environment's settings, put this in **Setup script**, and start a new chat:
+
+  ```bash
+  timeout 60 claude plugin install info-plus --marketplace CatFlinger5000/Claude-Usage-Panel || true
+  ```
+
+### Only where you are now
+
+At the prompt of a Claude Code terminal session:
+
+```
+/plugin install info-plus --marketplace CatFlinger5000/Claude-Usage-Panel
+```
+
+Answer `y` to add the marketplace, then press Enter to pick the user scope. It is there straight away, and in every session on that machine after that.
+
+In a terminal it opens by itself only where it fits beside the conversation: in Claude Code's fullscreen layout, at least 144 columns wide. Anywhere else, run `/info`. Where there is no room beside the conversation, it shows a short version above the prompt.
 
 ### Moving from Usage Dial or Prompt Keeper
 
@@ -144,27 +171,13 @@ claude plugin uninstall prompt-keeper@prompt-keeper
 
 Then install Info+ as above. Your totals, credit balance, saved prompts and settings stay on your computer, and Info+ takes them over the first time it runs.
 
-### In every chat on your Claude account
-
-An install on your computer doesn't reach cloud sessions. To have Info+ in every new cloud session, and in every terminal session where you're signed in to Claude, add it to your account once:
-
-1. Open [claude.ai/customize/plugins](https://claude.ai/customize/plugins).
-2. Choose Add → Add marketplace → Add from a repository, and enter `CatFlinger5000/Claude-Usage-Panel`.
-3. Find Info+ under Discover and choose Add.
-4. Start a new session. Sessions that are already open don't change.
-
-A few things to know:
-
-- For sessions the desktop app runs on your own computer, install it there as above too. Claude's documentation doesn't say clearly whether account plugins load in them.
-- Where both are present, the copy installed on the computer is the one that runs.
-- It works in Claude Code only, not in ordinary Claude chats.
-- Each cloud session starts on a fresh machine, so there "All time" covers that session alone, and your credit balance and saved prompts aren't there. Prompts in a project's `.claude/prompts` are.
-
 ### Update or remove
 
 To update, run `claude plugin marketplace update info-plus`, then `claude plugin update info-plus@info-plus`, and start a new session. Claude Code doesn't update it by itself unless you turn on auto-update for this marketplace in `/plugin`.
 
-To remove it, run `/p-export` first if you want a backup of your prompts, then `claude plugin uninstall info-plus@info-plus`.
+The copy on your account is updated on [claude.ai/customize/plugins](https://claude.ai/customize/plugins), with **Check for updates**, or by itself if you turn on **Sync automatically** for the marketplace.
+
+To remove it, run `/p-export` first if you want a backup of your prompts, then `claude plugin uninstall info-plus@info-plus`. Remove it from your account on the same page you added it.
 
 ## Commands
 
