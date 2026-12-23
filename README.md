@@ -119,16 +119,16 @@ Two steps, once each, cover every Claude Code chat you start.
 **1. Add it to your Claude account.** This is for cloud chats, and for any terminal where you're signed in to Claude.
 
 1. Open [claude.ai/customize/plugins](https://claude.ai/customize/plugins).
-2. Choose **Add → Add marketplace → Add from a repository**, and enter `CatFlinger5000/Claude-Usage-Panel`.
+2. Choose **Add → Add marketplace → Add from a repository**, and enter `CatFlinger5000/Info-Plus-for-Claude`.
 3. Under **Discover**, find Info+ and choose **Add**. Don't skip this one: the marketplace alone doesn't install anything.
 
 **2. Install it on each computer you use.** This is for chats that the desktop app runs on that computer. In a terminal:
 
 ```bash
-claude plugin install info-plus --marketplace CatFlinger5000/Claude-Usage-Panel
+claude plugin install info-plus --marketplace CatFlinger5000/Info-Plus-for-Claude
 ```
 
-Or in the desktop app: click + next to the message box, then Plugins → Add marketplace with `CatFlinger5000/Claude-Usage-Panel`, then Add plugin.
+Or in the desktop app: click + next to the message box, then Plugins → Add marketplace with `CatFlinger5000/Info-Plus-for-Claude`, then Add plugin.
 
 Now start a new chat, as open ones don't change. In the desktop app, the line shows above the message box. Anywhere else, run `/info`.
 
@@ -140,7 +140,7 @@ Good to know:
 - If cloud chats still start without it, open your cloud environment's settings, put this in **Setup script**, and start a new chat:
 
   ```bash
-  timeout 60 claude plugin install info-plus --marketplace CatFlinger5000/Claude-Usage-Panel || true
+  timeout 60 claude plugin install info-plus --marketplace CatFlinger5000/Info-Plus-for-Claude || true
   ```
 
 ### Only where you are now
@@ -148,7 +148,7 @@ Good to know:
 At the prompt of a Claude Code terminal session:
 
 ```
-/plugin install info-plus --marketplace CatFlinger5000/Claude-Usage-Panel
+/plugin install info-plus --marketplace CatFlinger5000/Info-Plus-for-Claude
 ```
 
 Answer `y` to add the marketplace, then press Enter to pick the user scope. It is there straight away, and in every session on that machine after that.
@@ -207,7 +207,7 @@ Claude Code doesn't give mods the credit balance, so you enter it once and the p
 - **`/prompts` or `/p` opens something else.** Another plugin has that command, such as Prompt Keeper if it is still installed. Remove it and start a new session.
 - **The totals or prompts on two machines differ.** Each machine keeps its own. `/p-export` and `/p-import` carry prompts across.
 
-For anything else, [open an issue](https://github.com/CatFlinger5000/Claude-Usage-Panel/issues) with your Info+ version, at the end of **Show details**.
+For anything else, [open an issue](https://github.com/CatFlinger5000/Info-Plus-for-Claude/issues) with your Info+ version, at the end of **Show details**.
 
 ## Your data
 
