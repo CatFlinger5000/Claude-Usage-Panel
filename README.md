@@ -131,22 +131,32 @@ It needs Claude Code 2.1.339 or newer. In the desktop app, keep the app up to da
 
 ### On your computer
 
-In a terminal:
+**With the desktop app** (no terminal needed):
+
+1. Start a new chat in **Code** and choose **Local**, not a cloud environment. Any folder will do.
+2. Paste this message and send it. Claude does the rest, and asks before it runs anything if your settings say so:
+
+   ```
+   Set up the Claude Code plugin Info+ on this computer. Use the `claude` command, or if it isn't found, the program named by the environment variable CLAUDE_CODE_EXECPATH.
+
+   1. Run `claude plugin marketplace list` and `claude plugin list`. If the marketplaces claude-usage-panel or usage-dial are there, remove them with `claude plugin marketplace remove`: they hold older versions of Info+. If prompt-keeper is installed, run `claude plugin uninstall prompt-keeper@prompt-keeper`: it is part of Info+ now. Remove nothing else, and leave the files in .claude/plugins/store alone.
+   2. If info-plus isn't installed, run `claude plugin install info-plus --marketplace Liminality-Visions/Info-Plus-for-Claude`. If it is, run `claude plugin marketplace update info-plus` and then `claude plugin update info-plus@info-plus`.
+   3. Run `claude plugin list` again, and tell me which version of info-plus is there and whether it is enabled.
+   ```
+
+3. Start another new chat. Info+ is above the message box.
+
+The same message updates Info+ later, and moves you over from an older version.
+
+**With Claude Code in a terminal:**
 
 ```bash
 claude plugin install info-plus --marketplace Liminality-Visions/Info-Plus-for-Claude
 ```
 
-No terminal, or it doesn't know `claude`? In the desktop app, do one of these in a new chat that runs on your computer (choose **Local**, not a cloud environment):
+If the terminal says that `claude` is not recognized or not found, you have the desktop app only, which doesn't add that command. Use the message above.
 
-- Click **+** next to the message box, then **Plugins → Add marketplace**. Enter `Liminality-Visions/Info-Plus-for-Claude`, then choose **Add plugin**.
-- Or paste this message, and Claude does it for you:
-
-  ```
-  Install the Claude Code plugin info-plus on this computer: run `claude plugin install info-plus --marketplace Liminality-Visions/Info-Plus-for-Claude`. If `claude` isn't found, use the program named by the environment variable CLAUDE_CODE_EXECPATH. Then run `claude plugin list` and tell me whether info-plus is there and enabled.
-  ```
-
-Then start another new chat. Where a computer has this copy and the one from your account, this one runs.
+Where a computer has this copy and the one from your account, this one runs.
 
 ## First steps
 
@@ -165,7 +175,8 @@ The copy on your account and the copy on each computer update separately. The ne
 | Copy | By hand, after a new version | By itself |
 | --- | --- | --- |
 | On your Claude account (cloud chats) | On [claude.ai/customize/plugins](https://claude.ai/customize/plugins), choose **Check for updates** for the marketplace | Turn on **Sync automatically** for the marketplace, once |
-| On a computer | Run the two commands below | In a terminal session, run `/plugin`, open **Marketplaces → info-plus** and turn on auto-update, once |
+| On a computer, with the desktop app | Send [the setup message](#on-your-computer) again in a **Local** chat | – |
+| On a computer, with a terminal | Run the two commands below | In a terminal session, run `/plugin`, open **Marketplaces → info-plus** and turn on auto-update, once |
 
 ```bash
 claude plugin marketplace update info-plus
@@ -179,7 +190,9 @@ Then start a new chat, as open ones keep the version they started with. Your tot
 
 ### Moving from an older version
 
-Usage Panel, Usage Dial and Prompt Keeper stay installed under their own names, so remove the ones you have before you install Info+. Close your other Claude Code sessions, then run the lines for what you have. A line for one you don't have only says that it wasn't found.
+Usage Panel, Usage Dial and Prompt Keeper stay installed under their own names, so they have to be removed. In the desktop app, [the setup message](#on-your-computer) does that for you.
+
+In a terminal, close your other Claude Code sessions, then run the lines for what you have. A line for one you don't have only says that it wasn't found.
 
 **Usage Panel** (0.3 and older):
 
@@ -203,7 +216,7 @@ Then [install Info+](#on-your-computer). Your totals, credit balance, saved prom
 
 ### Remove it
 
-Run `/p-export` first if you want a backup of your prompts. On a computer, run `claude plugin uninstall info-plus@info-plus`. On your account, remove it on the page where you added it.
+Run `/p-export` first if you want a backup of your prompts. On a computer, run `claude plugin uninstall info-plus@info-plus` in a terminal, or ask Claude to run it in a **Local** chat. On your account, remove it on the page where you added it.
 
 ## Commands
 
@@ -228,6 +241,7 @@ Claude Code doesn't give mods the credit balance, so you enter it once and the p
 ## Troubleshooting
 
 - **Nothing shows.** Run `/info`. If Claude Code doesn't know the command, check that `claude --version` is 2.1.339 or newer and that `claude plugin list` shows info-plus as enabled, then start a new session.
+- **The terminal says `claude` is not recognized, or not found.** The desktop app doesn't add that command. Use [the setup message](#on-your-computer) in the app instead.
 - **It shows in cloud chats but not on your computer, or the other way round.** They are separate installs. See [Install](#install) for the one that is missing.
 - **A new chat still opens Usage Panel or Usage Dial.** The old version is still installed on that computer. See [Moving from an older version](#moving-from-an-older-version).
 - **Cloud chats don't have it.** On [claude.ai/customize/plugins](https://claude.ai/customize/plugins), check that Info+ itself is added, not only its marketplace, and that you're signed in with the same account. If they still start without it, put this in **Setup script** in your cloud environment's settings, and start a new chat:
