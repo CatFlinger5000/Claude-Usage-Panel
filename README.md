@@ -299,4 +299,4 @@ The version lives in `.claude-plugin/plugin.json`. Raise it with every release, 
 
 ## License
 
-[MIT](LICENSE). This is a community project, not made or endorsed by Anthropic.
+[MIT](LICENSE), by [Liminality Visions](https://github.com/Liminality-Visions). This is a community project, not made or endorsed by Anthropic.
