@@ -4,7 +4,7 @@
 
 A Claude Code mod that puts two things a press away, in one quiet line above the message box: your **usage**, live, and the **prompts** you type again and again. A prompt can also [**repeat**](#repeat-a-prompt): it goes to Claude again each time Claude finishes, as many times as you set or until you stop it.
 
-![Info+ as a line above the message box, then with a prompt repeating, and with the Prompts page, a prompt's blanks and the Usage page open](assets/pane.png)
+![Info+ as a line above the message box, then with a prompt repeating, and with the Prompts page, a prompt's blanks and the Usage & code page open](assets/pane.png)
 
 *Drawn from the mod's own layout with sample figures.*
 
@@ -12,18 +12,18 @@ A Claude Code mod that puts two things a press away, in one quiet line above the
 
 It used to be called Usage Panel and then Usage Dial, and it now includes Prompt Keeper. If you have one of those, [remove it first](#moving-from-an-older-version): the new name doesn't replace the old one.
 
-**In the desktop app** it is one line above the message box: context, session and week with their circles, and the cost. **Usage** and **Prompts** open in the same place, and **Close** folds them up again. Pick a prompt and it goes in the message box, and the line folds up by itself. If you'd rather have a page beside the conversation, **Side panel** puts it there, under a tab that the app labels as a plugin's.
+**In the desktop app** it is one line above the message box: context, session and week with their circles, and the cost. **Usage & code** and **Prompts** open in the same place, and **Close** folds them up again. Pick a prompt and it goes in the message box, and the line folds up by itself. If you'd rather have a page beside the conversation, **Side panel** puts it there, under a tab that the app labels as a plugin's.
 
 **In a terminal** it is a pane beside the conversation, with both pages at its top. A pane fits its room: one column when docked, or up to four side by side in the full window.
 
-## Usage
+## Usage and code
 
 - **Context window**: how full it is, measured against the size you have Claude Code compact at (**Auto**, 400K, 1M and so on), and at how many tokens it will. Pick another size and it follows at once.
 - **Plan usage**: your current-session (5-hour) and weekly limits, when each resets, and where each is heading at the pace so far. It warns you when a limit would run out before it resets.
 - **Usage credits**: an estimated balance that counts down while a plan limit is used up, plus your monthly spend limit if you have one.
 - **Cost**: this session and all time. These are Claude Code's own estimates at API rates, not a bill.
 - **Tokens**: input, output, cache read and cache write, for this session and all time.
-- **Lines of code**: what Claude added and removed, by language (JavaScript, Python and about 30 more), for this session and all time.
+- **Lines of code**: what Claude added and removed, by language (JavaScript, Python and about 30 more), for this session and all time. Below that, how many lines of code the whole project has.
 - **Details**, behind a button: the model, when the session started, your messages, Claude's replies, sessions, the average cost per reply and per session, and the version of Info+.
 
 **Customize**, at the top of the page, sets how each widget looks: small, medium or large, and a bar or a circle. Your choices are kept for every session. The terminal can't draw circles, so there it sets the size only.
@@ -33,6 +33,8 @@ It is live: every figure is checked once a second and shows as soon as it change
 Claude Code learns how much of a plan limit is used from Claude's replies. So between replies those percentages stand still, and what you use in another chat shows after the next reply in this one.
 
 Lines of code are counted from the first session with the mod (or with Usage Dial 0.4.0 or newer): what Claude's file tools write, and what its shell commands write where Claude Code reports it. That is in the project's git folder, and not in every kind of session. Commands that bring in existing code, such as `git pull` or switching branches, aren't counted, nor are Markdown, JSON and other text or data files.
+
+**Whole project** is all the code in the project's folder, whoever wrote it, in the same languages. Git counts it, blank lines and comments too, and leaves out what `.gitignore` names, `node_modules` and minified files. It is counted again as Claude works. A project that isn't a Git repository is counted too, but your home folder isn't. The row only shows where Git is installed.
 
 Claude Code gives mods the session limit and the weekly limit for all models, but not a weekly limit for one model, such as Fable. If it starts to, the page shows that limit under its own name.
 
@@ -80,9 +82,9 @@ After a command, words fill the blanks in order. Use quotes for a value with spa
 
 Any prompt can go to Claude again each time Claude finishes, for work that takes many rounds, such as "Fix the next failing test".
 
-1. Press **Edit** on a prompt and set **Repeat** to a number of times, or to **until I stop it**. The list then marks it with ↻.
+1. Press **Edit** on a prompt and pick a number under **Repeat**, or **no limit**. The list then marks it with ↻.
 2. Use or send it as always. From the message box, it starts to repeat when you press Enter, with any changes you made.
-3. After each answer there is a pause of about 5 seconds, and then the same message goes again. The line above the message box shows how far it is, with a button to stop it. `/p-stop` does the same.
+3. About a second after each answer, the same message goes again. The line above the message box shows how far it is, with a button to stop it. `/p-stop` does the same.
 
 The number counts every run, the first one too. It stops by itself when:
 
@@ -194,7 +196,7 @@ Where a computer has this copy and the one from your account, this one runs.
 
 1. **Find it.** In the desktop app it is the line above the message box. In a terminal, run `/info`: it opens by itself only in the fullscreen layout, at least 144 columns wide, and where there is no room beside the conversation it shows a short version above the prompt.
 2. **Send a message.** The plan limits show after Claude's first reply.
-3. **Add your credit balance**, if you use usage credits: press **Usage → Add balance**, or run `/info 12.78` with your own figure.
+3. **Add your credit balance**, if you use usage credits: press **Usage & code → Add balance**, or run `/info 12.78` with your own figure.
 4. **Try a prompt.** Press **Prompts**, add one of the starters, and press **Use**. It goes in the message box for you to change or send. **New prompt** saves your own.
 5. **Make it yours.** **Customize**, on the usage page, sets the size and shape of each widget.
 
@@ -202,7 +204,7 @@ Each computer keeps its own totals, balance and prompts. Each cloud chat starts 
 
 ## Update
 
-The copy on your account and the copy on each computer update separately. The newest version is at the top of the [changelog](CHANGELOG.md). Yours is at the end of **Usage → Show details**. If they differ, update the copy that chat uses. An older version keeps working until you do.
+The copy on your account and the copy on each computer update separately. The newest version is at the top of the [changelog](CHANGELOG.md). Yours is at the end of **Usage & code → Show details**. If they differ, update the copy that chat uses. An older version keeps working until you do.
 
 | Copy | By hand, after a new version | By itself |
 | --- | --- | --- |
@@ -299,7 +301,7 @@ Everything stays in Claude Code's own plugin storage, on the machine it runs on:
 - **Usage**: totals, each session's cost and counts, how you set the widgets, and the balance you typed in. Of a file Claude edits, it keeps only the language and the number of lines, never your code.
 - **Prompts**: the ones you save, their earlier versions and the trash, as **plain text**, so don't save passwords or keys in them. The mod warns you when you save one that looks like it holds one. The last message you sent is held in memory for `/p-save`, and saved only if you use it. So is the message of a prompt that is repeating, until it stops.
 - **Your chat**: it reads Claude's last reply only to fill in `{{reply}}` in a prompt you use, and the text you have selected, or a code block you right-click, only for `{{selection}}` and its rows in the right-click menu. It reads the message box when you put a prompt in it, start a new prompt from it or use `{{draft}}`, and the messages you send to find `;;name`. Nothing of this is saved unless you save it as a prompt.
-- **Files**: it reads `.claude/prompts` in your project, and what you import. It writes files only when you export, and never over one that is already there. It reads what Usage Dial, Usage Panel and Prompt Keeper saved once, to bring it over.
+- **Files**: it reads `.claude/prompts` in your project, and what you import. It has Git count the lines of the project's code, and gets back only each file's name and number of lines. It writes files only when you export, and never over one that is already there. It reads what Usage Dial, Usage Panel and Prompt Keeper saved once, to bring it over.
 - **Network**: it has no server and no analytics. The one request it makes is to Claude, on your own account, when you press **Improve with Claude**.
 
 Two sessions can save at the same moment without losing either change. If another session changed the prompt you are editing, you are told before you save over it.
@@ -313,6 +315,8 @@ The first time the mod runs, the all-time totals start from `baseline.json`, whi
 | Where | What |
 | --- | --- |
 | `hooks/register.tsx` | Every place the mod hooks in, the counting, and the usage page |
+| `hooks/project.ts` | Counts the lines of code of the whole project |
+| `hooks/languages.ts` | Which files are code, and in which language |
 | `hooks/place.tsx` | Where the mod shows, which page is open there, and the header both pages share |
 | `hooks/prompts/` | The prompts page (`view.tsx`), its commands, and the rules of blanks, library and files |
 | `hooks/saved.ts` | Finds what the mod saved under an earlier name |

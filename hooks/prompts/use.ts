@@ -96,14 +96,14 @@ export async function isDoublePress($: EngineInterface): Promise<boolean> {
 /**
  * Puts the keys on something the page draws, where the page has them: the
  * button that was pressed is often gone from what is drawn next.
+ *
+ * It does not wait for that. Claude Code moves them once the page is drawn, and an app
+ * draws the page once the press is answered: waiting here would hold both up for a second.
  */
 export async function focusOn($: EngineInterface, key: string): Promise<void> {
-  try {
-    movedAt = await $.clock.now()
-    await focusOnKey($, key)
-  } catch {
-    // The page still works by mouse and by Tab.
-  }
+  movedAt = await $.clock.now()
+  // Where it can't be done, the page still works by mouse and by Tab.
+  void focusOnKey($, key).catch(() => undefined)
 }
 
 /**

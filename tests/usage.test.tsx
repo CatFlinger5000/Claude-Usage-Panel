@@ -57,6 +57,10 @@ type Engine = {
   env: Record<string, string | undefined>
   /** The one call that fails: an event, and for the store its key. */
   failing?: string
+  /** The project's folder, whether git keeps it, and the code in it: lines by path. */
+  project: { root: string; isGit: boolean; files: Record<string, number>; exitCode?: number }
+  /** Each time git was asked for them. */
+  counted: { argv: readonly string[]; cwd?: string }[]
   /** What a write to the store waits for. */
   held?: Promise<void>
 }
@@ -81,7 +85,16 @@ function engine(on: On, { stored, files = {}, now = NOW }: { stored?: Record<str
     state: new Values(),
     clock: mock.clock(on, { now }),
     env: { HOME: '/home/me' },
+    project: { root: '/home/me/work', isGit: true, files: {} },
+    counted: [],
   }
+  on('session.root', () => ({ value: it.project.root }))
+  on('vcs.detect', () => (it.project.isGit ? { vcs: 'git', root: it.project.root, mainRoot: null, revision: null, branch: 'main', defaultBranch: 'main', remote: null } : null))
+  on('process.run', (_$, e) => {
+    it.counted.push({ argv: e.argv, cwd: e.init?.cwd })
+    const stdout = Object.entries(it.project.files).map(([path, lines]) => `${path}\0${lines}\n`).join('')
+    return { value: { exitCode: it.project.exitCode ?? (stdout === '' ? 1 : 0), stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
   on('state.get', (_$, e) => ({ value: it.state.get(e.key) }) as any)
   on('state.set', (_$, e) => ({ value: it.state.set(e.key, e.value, e.ifVersion) }))
   on('store.get', (_$, e) => (e.isVersioned ? { value: it.store.get(e.key).value, version: it.store.get(e.key).version } : { value: it.store.get(e.key).value }) as any)
@@ -892,8 +905,11 @@ test('in the desktop app it is a line above the message box, which opens into ev
   it.surfaces = ['desktop']
   await $.session.start(START)
   await $.session.measure(measured(it, 2, [limit('five_hour', 40), limit('seven_day', 62, new Date(NOW + 54 * HOUR).toISOString())]))
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop', props: { ...BAND.props, bodyColumns: 90 } })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop', props: { ...BAND.props, bodyColumns: 92 } })
   const texts = async () => (await ui.findAll({ type: 'Text' })).map(found => found.text)
+
+  // The page says that it is about the code too, where there is room to.
+  expect(JSON.stringify(await ui.drawn())).toContain('"Usage & code"')
 
   // No pane, so no tab.
   expect(it.opened).toBe(0)
@@ -941,7 +957,19 @@ test('in the desktop app it is a line above the message box, which opens into ev
   // Where there is little room, the least needed is left out.
   const narrow = await $.ui.mount({ ...BAND, surface: 'desktop', props: { ...BAND.props, bodyColumns: 45 } })
   expect((await narrow.findAll({ type: 'Text' })).map(found => found.text)).toEqual(['Session 40%', 'Week 62%'])
+  expect(JSON.stringify(await narrow.drawn())).toContain('"Usage"')
   await narrow.unmount()
+
+  // The cents of a large cost go before the time left does.
+  it.cost = 148.72
+  it.context = { tokens: 50_000, window: 200_000, percent: 25 }
+  await it.clock.advance(3000)
+  const large = await $.ui.mount({ ...BAND, surface: 'desktop', props: { ...BAND.props, bodyColumns: 92 } })
+  expect((await large.findAll({ type: 'Text' })).map(found => found.text)).toEqual(['Context 25%', 'Session 40% · 59m', 'Week 62%', '$148.72'])
+  await large.unmount()
+  const less = await $.ui.mount({ ...BAND, surface: 'desktop', props: { ...BAND.props, bodyColumns: 89 } })
+  expect((await less.findAll({ type: 'Text' })).map(found => found.text)).toEqual(['Context 25%', 'Session 40% · 59m', 'Week 62%', '$149'])
+  await less.unmount()
 })
 
 test('above the prompt and as a widget, the pane is a few rows', async ($, on) => {
@@ -1246,4 +1274,78 @@ test('where Claude Code does not say when it compacts, the model\'s own window i
   it.failing = 'session.usage breakdown'
   await $.session.start(START)
   expect((await $.command.run(run(''))).text).toMatch(/^Context window: 25% \(50\.0K of 200K tokens\)$/m)
+})
+
+test('the page says how many lines of code the whole project has, and keeps up with it', async ($, on) => {
+  const it = engine(on)
+  it.surfaces = ['desktop']
+  it.isShown = true
+  // What is no code is not counted, whatever git says of it.
+  it.project.files = { 'src/app.ts': 900, 'src/deep/a b.TSX': 300, 'tool.py': 34, Dockerfile: 5, 'notes.md': 4000 }
+  await $.session.start(START)
+  await it.clock.advance(3000)
+  const reads = async (text: string) => {
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    const found = await ui.find({ type: 'Text', text })
+    await ui.unmount()
+    return found !== undefined
+  }
+  expect(await reads('Whole project')).toBe(true)
+  expect(await reads('1,239')).toBe(true)
+  expect(await reads('in 4 files, mostly TypeScript')).toBe(true)
+  expect(it.counted.length).toBe(1)
+  expect(it.counted[0]).toMatchObject({ cwd: '/home/me/work' })
+  expect(it.counted[0]!.argv).toContain('--untracked')
+  // Nothing changed, so git is left alone.
+  await it.clock.advance(120_000)
+  expect(it.counted.length).toBe(1)
+  // Claude changed something.
+  it.project.files['src/new.ts'] = 1000
+  await $.turn.complete(turn('claude-opus-5-5'))
+  await it.clock.advance(3000)
+  expect(it.counted.length).toBe(2)
+  expect(await reads('2,239')).toBe(true)
+  // One answer after the other does not have it counted each time.
+  for (let i = 0; i < 4; i++) {
+    await $.turn.complete(turn('claude-opus-5-5'))
+    await it.clock.advance(1000)
+  }
+  expect(it.counted.length).toBeLessThanOrEqual(3)
+})
+
+for (const [what, project, isCounted] of [
+  ['a folder without git', { root: '/home/me/work', isGit: false }, true],
+  ['the home folder', { root: '/home/me', isGit: false }, false],
+  ['the folder of all homes', { root: '/home', isGit: false }, false],
+  ['a home folder that is a repository', { root: '/home/me', isGit: true }, true],
+] as const) {
+  test(`${what} is ${isCounted ? '' : 'not '}counted`, async ($, on) => {
+    const it = engine(on)
+    it.project = { ...project, files: { 'a.py': 7 } }
+    await $.session.start(START)
+    expect((await $.command.run(run(''))).text?.includes('Whole project: 7 lines in 1 file, mostly Python')).toBe(isCounted)
+    expect(it.counted.length).toBe(isCounted ? 1 : 0)
+    if (!isCounted) return
+    const { argv } = it.counted[0]!
+    // Never the files of a whole home folder that nobody added.
+    expect(argv.includes('--untracked')).toBe(false)
+    expect(argv.includes('--no-index')).toBe(!project.isGit)
+  })
+}
+
+test('where git can not count, the page goes without and does not keep asking', async ($, on) => {
+  const it = engine(on)
+  it.isShown = true
+  it.project = { root: '/home/me/work', isGit: true, files: { 'a.py': 7 }, exitCode: 128 }
+  await $.session.start(START)
+  await it.clock.advance(300_000)
+  expect(it.counted.length).toBe(1)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'Lines of code' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Whole project' })).toBeUndefined()
+  await ui.unmount()
+  // Later it may work.
+  it.project.exitCode = undefined
+  await it.clock.advance(400_000)
+  expect(it.counted.length).toBe(2)
 })

@@ -7,8 +7,10 @@ import { reason } from './keep'
 import { ENDLESS } from './library'
 import { getRepeat, setRepeat } from './state'
 
-/** Milliseconds between an answer and the next run: time to stop it, or to say something. */
-export const REST = 5000
+/** Milliseconds between an answer and the next run, for what Claude Code still has to start. */
+const REST = 1000
+/** As long after a turn that the prompt was sent behind: it may be the next to start. */
+const REST_BEHIND = 5000
 
 type Wanted = Pick<Repeat, 'name' | 'text' | 'most'>
 
@@ -22,9 +24,9 @@ let ids = 0
 /** Claude Code runs these only when the person sends them, so a mod can't repeat them. */
 export const isCommand = (text: string): boolean => /^\s*[/!]/.test(text)
 
-/** How often, in words: "up to 10 times". */
+/** How often, in words. The person's own message is the first of them. */
 export const howOften = (most: number): string =>
-  most === ENDLESS ? 'until you stop it' : `up to ${most} times`
+  most === ENDLESS ? 'until you stop it' : `${most} times in all`
 
 /** The words of a prompt around the blanks that were left in it. */
 const fixedWords = (text: string): string[] =>
@@ -205,15 +207,16 @@ const WHY: Record<Exclude<TurnCompleteReason, 'answer'>, string> = {
   error: 'the last run ended in an error',
 }
 
+/** Told of the end of each turn. Answers in how many milliseconds a run is due, if one is. */
 export async function turnEnded(
   $: EngineInterface,
   why: TurnCompleteReason,
   turnId: string,
-): Promise<void> {
+): Promise<number | undefined> {
   // While a prompt is on its way to Claude, what ends is something from before it.
   const now = waiting > 0 ? null : await getRepeat($)
   if (now === null) {
-    return
+    return undefined
   }
   const isBehind = now.behind === turnId
   if (why !== 'answer' && !isBehind) {
@@ -221,7 +224,8 @@ export async function turnEnded(
   } else if (!isBehind && now.most !== ENDLESS && now.runs >= now.most) {
     await end($, now.id, `"${now.name}" ran ${now.runs} times and is done.`)
   } else {
-    const restsUntil = (await $.clock.now()) + REST
+    const rest = isBehind ? REST_BEHIND : REST
+    const restsUntil = (await $.clock.now()) + rest
     // Claude Code may have given the message to the turn it was sent behind, or start on
     // it next. If that turn was cut short and nothing starts, the message went with it.
     const doubt =
@@ -229,7 +233,11 @@ export async function turnEnded(
     await setRepeat($, one =>
       one?.id === now.id ? { ...one, isResting: true, restsUntil, ...doubt } : one,
     )
+
+    return rest
   }
+
+  return undefined
 }
 
 /**

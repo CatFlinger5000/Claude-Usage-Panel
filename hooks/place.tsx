@@ -136,6 +136,9 @@ export function look($: EngineInterface, e: Site) {
   }
 }
 
+/** What the two pages are called. */
+export const PAGE_NAMES = { usage: 'Usage & code', prompts: 'Prompts' } as const
+
 /** The row at the top of a page: the two pages by name, and what can be done with this one. */
 export function header(
   $: EngineInterface,
@@ -146,18 +149,15 @@ export function header(
 ) {
   const { Box, Text, Button, isWide, flush } = look($, e)
   const isLine = e.component !== 'Pane'
-  const pages = [
-    { id: 'usage', name: 'Usage' },
-    { id: 'prompts', name: 'Prompts' },
-  ] as const
+  const pages = ['usage', 'prompts'] as const
   return (
     <Box flexDirection="row" flexWrap={isWide ? undefined : 'wrap'} alignItems="center" justifyContent="space-between" gap={1} width={isWide ? '100%' : undefined} marginBottom={below} key="header">
       <Box flexDirection="row" alignItems="center" columnGap={1} marginLeft={left ? 0 : flush} key="pages">
         {left ??
           // Both are buttons, so that neither moves when the other is turned to.
-          pages.map(({ id, name }) => (
-            <Button key={`page-${id}`} label={name} plain dimColor={id !== page} onPress={() => turn(id)}>
-              {id === page ? <Text weight="semibold">{name}</Text> : name}
+          pages.map(id => (
+            <Button key={`page-${id}`} label={PAGE_NAMES[id]} plain dimColor={id !== page} onPress={() => turn(id)}>
+              {id === page ? <Text weight="semibold">{PAGE_NAMES[id]}</Text> : PAGE_NAMES[id]}
             </Button>
           ))}
       </Box>

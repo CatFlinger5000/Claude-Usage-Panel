@@ -68,8 +68,16 @@ export type View = {
   problem?: string
 }
 
+/** The project's code, whoever wrote it. */
+export type Project = {
+  lines: number
+  files: number
+  /** The one most of it is in. */
+  language: string
+}
+
 /** All the figures the pane draws, as they were at one time. */
-export type Shown = { live: Live; lifetime: Lifetime; credits: Credits | null; now: number }
+export type Shown = { live: Live; lifetime: Lifetime; credits: Credits | null; project?: Project | null; now: number }
 
 /** How one widget is drawn. */
 export type Look = { size?: 'small' | 'medium' | 'large'; shape?: 'bar' | 'ring' }
@@ -245,6 +253,7 @@ declare module 'claude-code' {
       live: Live
       lifetime: Lifetime
       credits: Credits | null
+      project: Project | null
       view: View
       looks: Looks
       shown: Shown | null

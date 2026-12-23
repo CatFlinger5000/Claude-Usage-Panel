@@ -86,17 +86,17 @@ const send = async ($: Engine, so: Stage, name: string) => {
 test('it goes again after each answer, as many times as it says', async ($, on) => {
   const so = await open($, stage(on, { prompts: PROMPTS }))
   await send($, so, 'fix')
-  expect(so.toasts.at(-1)).toMatch(/again each time Claude finishes, up to 3 times/)
+  expect(so.toasts.at(-1)).toMatch(/again each time Claude finishes, 3 times in all/)
   expect(so.sent.length).toBe(1)
   // Nothing goes while Claude is at work, however long that takes.
   await begins($)
   await so.clock.advance(600_000)
   expect(so.sent.length).toBe(1)
   await ends($)
-  // There is time to stop it first.
-  await so.clock.advance(4000)
+  // A moment for what Claude Code still has to start, and off it goes.
+  await so.clock.advance(900)
   expect(so.sent.length).toBe(1)
-  await so.clock.advance(3000)
+  await so.clock.advance(200)
   expect(so.sent.length).toBe(2)
   await so.clock.advance(60_000)
   expect(so.sent.length).toBe(2)
@@ -254,15 +254,15 @@ test('what the person says in between is answered first', async ($, on) => {
   const so = await open($, stage(on, { prompts: PROMPTS }))
   await send($, so, 'forever')
   await answers($)
-  await so.clock.advance(2000)
+  await so.clock.advance(500)
   await type($, 'Also make it blue.')
   await begins($)
   await so.clock.advance(60_000)
   expect(so.sent.length).toBe(2)
   await ends($)
-  await so.clock.advance(4000)
+  await so.clock.advance(900)
   expect(so.sent.length).toBe(2)
-  await so.clock.advance(3000)
+  await so.clock.advance(200)
   expect(so.sent.at(-1)?.text).toBe('Find one more bug.')
   expect(so.sent.length).toBe(3)
 })
@@ -357,22 +357,33 @@ test('the editor turns it on and off, and the list shows it', async ($, on) => {
   const kept = (name: string) =>
     (so.kept.get('library')?.value as PromptLibrary).prompts.find(one => one.name === name)
   const field = async (name: string) =>
-    (await ui.findAll({ type: name === 'repeat' ? 'Select' : 'Input' })).find(one =>
-      one.key?.startsWith(`${name}:`),
-    )!.key!
+    (await ui.findAll({ type: 'Input' })).find(one => one.key?.startsWith(`${name}:`))!.key!
+  // How often stands there as buttons, all of them at once: an app's menu can take seconds.
+  const choices = async () =>
+    (await ui.findAll({ type: 'Button' })).filter(one => one.key?.startsWith('repeat:'))
+  const pick = async (label: string) =>
+    ui.press({ key: (await choices()).find(one => one.props['label'] === label)!.key! })
+  const picked = async () =>
+    (await choices()).filter(one => one.props['plain'] !== true).map(one => one.props['label'])
   await ui.press({ key: 'open-prompts' })
   expect(await ui.find({ text: /↻ 3 times/ })).toBeDefined()
   expect(await ui.find({ text: /↻ always/ })).toBeDefined()
 
   await ui.press({ key: 'edit:once' })
+  expect((await choices()).map(one => one.props['label'])).toEqual(
+    ['off', '3', '5', '10', '25', '50', 'no limit'],
+  )
+  expect(await picked()).toEqual(['off'])
   await ui.input({ key: await field('text'), text: 'Tidy it well.', kind: 'change' })
-  await ui.select({ key: await field('repeat'), value: '10' })
+  await pick('10')
+  expect(await picked()).toEqual(['10'])
   expect(await ui.find({ text: /Every run counts toward your usage/ })).toBeDefined()
   await ui.press({ key: 'save' })
   expect(kept('once')).toMatchObject({ text: 'Tidy it well.', repeat: 10 })
 
   await ui.press({ key: 'edit:once' })
-  await ui.select({ key: await field('repeat'), value: '' })
+  expect(await picked()).toEqual(['10'])
+  await pick('off')
   await ui.press({ key: 'save' })
   expect(kept('once')).not.toHaveProperty('repeat')
 
@@ -593,15 +604,14 @@ test('a later run that waits is not taken for the answer before it', async ($, o
 test('what is changed about a prompt goes for the one that repeats', async ($, on) => {
   const so = await open($, stage(on, { prompts: PROMPTS }))
   const ui = await $.ui.mount({ ...LINE, surface: 'desktop' })
-  const pick = async (value: string, name?: string) => {
-    const all = [
-      ...(await ui.findAll({ type: 'Select' })),
-      ...(await ui.findAll({ type: 'Input' })),
-    ]
-    const key = (start: string) => all.find(one => one.key?.startsWith(start))!.key!
-    await ui.select({ key: key('repeat:'), value })
+  const pick = async (label: string, name?: string) => {
+    const choice = (await ui.findAll({ type: 'Button' })).find(
+      one => one.key?.startsWith('repeat:') && one.props['label'] === label,
+    )
+    await ui.press({ key: choice!.key! })
     if (name !== undefined) {
-      await ui.input({ key: key('name:'), text: name, kind: 'change' })
+      const field = (await ui.findAll({ type: 'Input' })).find(one => one.key?.startsWith('name:'))
+      await ui.input({ key: field!.key!, text: name, kind: 'change' })
     }
     await ui.press({ key: 'save' })
   }
@@ -611,7 +621,7 @@ test('what is changed about a prompt goes for the one that repeats', async ($, o
   await send($, so, 'forever')
   await ui.press({ key: 'open-prompts' }).catch(() => undefined)
   await ui.press({ key: 'edit:forever' })
-  await pick('')
+  await pick('off')
   expect(so.toasts.at(-1)).toBe('Saved "forever". It stopped repeating.')
   await answers($)
   await rest(so)
@@ -731,7 +741,7 @@ test('what Claude Code takes only from the person goes in the message box', asyn
   so.refusal = 'the session was stopped and nobody has sent input since'
   await press('fix')
   expect(so.box.text).toBe('Fix the next failing test.')
-  expect(so.toasts.at(-1)).toMatch(/Press Enter to send it: .*only from you right now \(the session was stopped.*up to 3 times\.$/)
+  expect(so.toasts.at(-1)).toMatch(/Press Enter to send it: .*only from you right now \(the session was stopped.*3 times in all\.$/)
   expect(await ui.find({ key: 'repeat-stop' })).toBeUndefined()
   so.refusal = undefined
   await type($, so.box.text)

@@ -78,6 +78,9 @@ const FORM_LINES = 6
 const PINNED = 6
 /** How often a prompt can be sent by itself, as the editor offers it. */
 const REPEATS = ['3', '5', '10', '25', '50']
+/** How many choices stand side by side, and how long they are together; more are in a menu. */
+const CHOICES = 8
+const CHOICES_LENGTH = 60
 
 // Presses under way: sending waits until Claude is done with what it is doing.
 const pressed = new Set<string>()
@@ -180,7 +183,7 @@ type Entry = {
 /** The buttons and shapes these views share, on top of what every page has. */
 function shapes($: EngineInterface, e: Site) {
   const all = look($, e)
-  const { Box, Text, Button, heading, caption, isTerminal, isWide, abreast, near, loose, flush } = all
+  const { Box, Text, Button, Select, heading, caption, isTerminal, isWide, abreast, near, loose, flush } = all
   const quiet = (key: string, label: string, onPress: () => unknown) => (
     <Button key={key} label={label} plain dimColor onPress={() => void onPress()} />
   )
@@ -213,13 +216,14 @@ function shapes($: EngineInterface, e: Site) {
     </Box>
   )
   /** A field under its name; a terminal has the name before it, on the same line. */
-  const field = (label: string, draw: (label?: string) => RenderElement) =>
+  const field = (label: string, draw: (label?: string) => RenderElement, note?: RenderChildren): RenderChildren =>
     isTerminal ? (
-      draw(label)
+      [draw(label), note]
     ) : (
       <Box flexDirection="column" rowGap={near} key={`field-${label}`}>
         {caption(label)}
         {draw()}
+        {note}
       </Box>
     )
 
@@ -273,7 +277,21 @@ function shapes($: EngineInterface, e: Site) {
     </Box>
   )
 
-  return { ...all, heading, quiet, buttons, titled, group, halves, field, entries, back: () => buttons('way-back', quiet('back', 'Back', () => show($, { at: 'list' })), 'right') }
+  // One of a few, each a button of its own: they are there with the page, where an app's menu
+  // can take seconds to open. In a terminal it is a menu, which goes by the arrow keys.
+  const choices = (key: string, label: string | undefined, options: { value: string; label: string }[], value: string, onPick: (picked: string) => unknown) =>
+    isTerminal || options.length > CHOICES || options.map(one => one.label).join('').length > CHOICES_LENGTH ? (
+      <Select key={key} label={label} value={value} options={options} onSelect={picked => void onPick(picked)} />
+    ) : (
+      buttons(
+        `${key}:choices`,
+        options.map((one, at) => (
+          <Button key={at === 0 ? key : `${key}:${one.value}`} label={one.label} {...(one.value === value ? {} : { plain: true, dimColor: true })} onPress={() => void onPick(one.value)} />
+        )),
+      )
+    )
+
+  return { ...all, heading, quiet, buttons, titled, group, halves, field, entries, choices, back: () => buttons('way-back', quiet('back', 'Back', () => show($, { at: 'list' })), 'right') }
 }
 
 async function drawList($: EngineInterface, e: Site): Promise<Drawn> {
@@ -504,7 +522,7 @@ async function openTransfer($: EngineInterface): Promise<void> {
 }
 
 async function drawEditor($: EngineInterface, e: Site, form: ViewAt<'edit'>): Promise<RenderChildren> {
-  const { Box, Button, Input, Select, Text, heading, caption, quiet, buttons, group, halves, field, isWide, loose, near } = shapes($, e)
+  const { Box, Button, Input, Text, heading, caption, quiet, buttons, group, halves, field, choices, isTerminal, isWide, loose, near } = shapes($, e)
   const { prompts } = await getLibrary($)
   const last = await getLastSent($)
   const one = prompts.find(own => own.name === form.name)
@@ -562,6 +580,18 @@ async function drawEditor($: EngineInterface, e: Site, form: ViewAt<'edit'>): Pr
         )),
       ],
       [
+        field(
+          'Repeat, this many times in all',
+          label =>
+            choices(
+              `repeat:${form.form}`,
+              label && 'Repeat',
+              [{ value: '', label: 'off' }, ...often.map(value => ({ value, label: isTerminal ? `${value} times` : value })), { value: String(ENDLESS), label: 'no limit' }],
+              repeat,
+              pickRepeat,
+            ),
+          repeat !== '' && caption(`Claude gets this prompt again after each answer${repeat === String(ENDLESS) ? ', until you stop it' : ''}. Every run counts toward your usage.`),
+        ),
         field('Description, for the list (optional)', label => (
           <Input
             key={`description:${form.form}`}
@@ -576,18 +606,6 @@ async function drawEditor($: EngineInterface, e: Site, form: ViewAt<'edit'>): Pr
         field('Tags (optional)', label => (
           <Input key={`tags:${form.form}`} label={label && 'Tags'} placeholder="review, tests" value={text.tags} submitLabel="save" onInput={type('tags')} onSubmit={submit('tags')} />
         )),
-        group('repeat', [
-          field('Repeat, each time Claude finishes', label => (
-            <Select
-              key={`repeat:${form.form}`}
-              label={label && 'Repeat'}
-              value={repeat}
-              options={[{ value: '', label: 'off' }, ...often.map(value => ({ value, label: `${value} times` })), { value: String(ENDLESS), label: 'until I stop it' }]}
-              onSelect={picked => void pickRepeat(picked)}
-            />
-          )),
-          repeat !== '' && caption('Claude gets this prompt again after each answer. Every run counts toward your usage.'),
-        ], near),
         group('blanks', [
           caption('Blanks you can put in the prompt'),
           ...ways.map(([way, does]) => (
@@ -672,7 +690,7 @@ const placeholderOf = (blank: PromptBlank): string => {
 const isLong = (key: string): boolean => ['selection', 'draft', 'reply', 'args'].includes(key)
 
 async function drawForm($: EngineInterface, e: Site, form: ViewAt<'fill'>): Promise<RenderChildren> {
-  const { Button, Input, Select, Text, heading, caption, quiet, buttons, halves, field } = shapes($, e)
+  const { Button, Input, Text, heading, caption, quiet, buttons, halves, field, choices } = shapes($, e)
   const target = await targetNamed($, form.source, form.name)
   const set = async (key: string, typed: string): Promise<void> => {
     await setAnswers($, now => ({ ...now, [key]: typed }))
@@ -701,16 +719,16 @@ async function drawForm($: EngineInterface, e: Site, form: ViewAt<'fill'>): Prom
         ...form.blanks.map((blank, index) =>
           field(blank.label, label =>
             blank.options.length > 0 ? (
-              <Select
-                key={`${blank.key}:${form.form}`}
-                label={label}
-                value={form.initial[blank.key] ?? blank.options[0] ?? ''}
-                options={blank.options.map(value => ({ value, label: value }))}
-                onSelect={async picked => {
+              choices(
+                `${blank.key}:${form.form}`,
+                label,
+                blank.options.map(value => ({ value, label: value })),
+                form.initial[blank.key] ?? blank.options[0] ?? '',
+                async picked => {
                   await set(blank.key, picked)
                   await setView($, now => (now.at === 'fill' && now.form === form.form ? { ...now, initial: { ...now.initial, [blank.key]: picked } } : now))
-                }}
-              />
+                },
+              )
             ) : (
               <Input
                 key={`${blank.key}:${form.form}`}

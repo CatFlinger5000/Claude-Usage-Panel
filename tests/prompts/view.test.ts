@@ -227,9 +227,20 @@ for (const surface of SURFACES) {
       expect(await has('Explain what in tone words, size.')).toBe(true)
       await ui.press({ key: 'insert' })
       expect(await has('Still empty: what')).toBe(true)
-      const size = (await ui.find({ type: 'Select' }))?.key ?? ''
-      await ui.select({ key: size, value: 'long' })
-      expect((await ui.find({ type: 'Select' }))?.props['value']).toBe('long')
+      if (surface === 'terminal') {
+        const size = (await ui.find({ type: 'Select' }))?.key ?? ''
+        await ui.select({ key: size, value: 'long' })
+        expect((await ui.find({ type: 'Select' }))?.props['value']).toBe('long')
+      } else {
+        // An app has the choices side by side, with nothing to open first.
+        expect(await ui.find({ type: 'Select' })).toBeUndefined()
+        const choice = async (label: string) =>
+          (await ui.findAll({ type: 'Button' })).find(each => each.props['label'] === label)
+        expect((await choice('long'))?.props['plain']).toBe(true)
+        await ui.press({ key: (await choice('long'))?.key ?? '' })
+        expect((await choice('long'))?.props['plain']).toBeUndefined()
+        expect((await choice('short'))?.props['plain']).toBe(true)
+      }
       await enter('what', 'tides')
       expect(so.box.text).toBe('Explain tides in plain words, long.')
       expect(await names()).toEqual(['look', 'clean-up', 'explain'])
@@ -650,5 +661,23 @@ test('a new name pressed in twice is one prompt', async ($, on) => {
   const names = kept().prompts.map(each => each.name)
   expect(names.filter(name => name === 'tidy-up').length).toBe(1)
   expect(names).not.toContain('clean-up')
+  await ui.unmount()
+})
+
+test('a press is answered without waiting for the keys to move', async ($, on) => {
+  // An app draws what a press changed once the press is answered. Claude Code answers this
+  // only when the page is drawn: each waited for the other, for a second.
+  const moved: string[] = []
+  on('ui.focus', (_, e) => {
+    moved.push(String(e.element ?? ''))
+
+    return new Promise<never>(() => undefined)
+  })
+  const { ui, has } = await open($, on, 'desktop')
+  await ui.press({ key: 'new' })
+  expect(await has('New prompt')).toBe(true)
+  await ui.press({ key: 'cancel' })
+  await ui.press({ key: 'use:explain' })
+  expect(await has('explain')).toBe(true)
   await ui.unmount()
 })

@@ -5,6 +5,8 @@
 New:
 
 - **Context window** is measured against the size you have Claude Code compact at, not against the model's whole window: with 400K picked, 330K tokens is 83%, not 33%. It also says at how many tokens Claude Code compacts, and follows as soon as you pick another size.
+- **Whole project**, under Lines of code, says how many lines of code the project you are working on has, and follows as Claude works.
+- The **Usage** page is now called **Usage & code**.
 - **Reset**, under Prompts → **Settings**, starts over with the six starter prompts. Yours go to the trash first, and the trash can bring them all back at once.
 
 Fixes:
@@ -12,6 +14,10 @@ Fixes:
 - **Send** works in the desktop app. It said "this run has no conversation", so a prompt only went out from the message box. When Claude Code takes a message only from you, as after you pressed Stop, the prompt is put in the message box for you to press Enter.
 - A prompt that repeats shows in the line itself, not in a row of its own above it, so nothing overlaps or moves when it starts and stops. What does not fit a narrow window is left out, not cut off or drawn over.
 - It shows the moment you press Enter. Before, it waited until Claude had the message.
+- A repeating prompt goes again about a second after Claude finishes, not after 5 to 6 seconds.
+- In the desktop app, how often a prompt repeats is a row of buttons at the top of the editor, and so are the choices of a blank. The app's own drop-down menu could take seconds to open.
+- **New**, **Save**, **Use** and **Reset** answer at once in the desktop app. Each took a full second.
+- The message about a repeating prompt says "3 times in all", as the count includes the first time. It said "again, up to 3 times".
 - **Use** no longer waits up to 5 seconds when the app is slow to say what is in the message box.
 - A prompt sent while Claude is busy says that it goes as soon as Claude is done.
 - The trash keeps every deleted prompt for its 30 days, not only the last 50.

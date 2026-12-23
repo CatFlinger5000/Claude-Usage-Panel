@@ -1,9 +1,11 @@
 import { atom, read, update } from 'claude-code'
 import type { BuiltinToolResults, EngineInterface, PromptOrigin, Register, RenderChildren, RenderElement, RenderInput, SessionUsage, TurnUsage } from 'claude-code'
 
-import type { Code, Credits, Lifetime, Limit, Lines, Live, Look, Looks, Page, SessionCounts, Shown, Tokens, View } from '../types'
-import { PANE, TITLE, barStyle, getPlace, hasLine, header, isPaneShown, look, openPage, sawLine, setPlace, shares } from './place'
+import type { Code, Credits, Lifetime, Limit, Lines, Live, Look, Looks, Page, Project, SessionCounts, Shown, Tokens, View } from '../types'
+import { LANGUAGES, languageOf } from './languages'
+import { PAGE_NAMES, PANE, TITLE, barStyle, getPlace, hasLine, header, isPaneShown, look, openPage, sawLine, setPlace, shares } from './place'
 import type { Site } from './place'
+import { countProject, getProject, touchProject } from './project'
 import { COMMANDS, runCommand, say, swapInline } from './prompts/commands'
 import { addCommands, bringPrompts, isOwnCommand, loadProject, reason, refresh } from './prompts/keep'
 import { hear, sendDue, startClean, turnBegan, turnEnded } from './prompts/repeat'
@@ -84,53 +86,6 @@ function lookOf(all: Looks | undefined, id: string): Required<Look> {
 }
 
 const total = (t: Tokens) => t.input + t.output + t.cacheRead + t.cacheWrite
-
-// Languages by file extension (or whole file name), in colors near GitHub's own, told apart
-// where two of those are alike. Prose
-// and data (Markdown, JSON, YAML) are no code, and are not counted.
-const LANGUAGES: Record<string, { color: string; files: string }> = {
-  JavaScript: { color: '#e3c93a', files: 'js mjs cjs jsx' },
-  TypeScript: { color: '#3178c6', files: 'ts mts cts tsx' },
-  Python: { color: '#2fa572', files: 'py pyi pyw' },
-  HTML: { color: '#e34c26', files: 'html htm' },
-  CSS: { color: '#8a5fc7', files: 'css scss sass less' },
-  Java: { color: '#b07219', files: 'java' },
-  Kotlin: { color: '#a97bff', files: 'kt kts' },
-  Swift: { color: '#f05138', files: 'swift' },
-  C: { color: '#8c8c8c', files: 'c h' },
-  'C++': { color: '#f34b7d', files: 'cpp cc cxx hpp hh hxx' },
-  'C#': { color: '#3a9a2c', files: 'cs' },
-  Go: { color: '#00add8', files: 'go' },
-  Rust: { color: '#dea584', files: 'rs' },
-  Ruby: { color: '#c0392b', files: 'rb rake gemfile rakefile' },
-  PHP: { color: '#7a86b8', files: 'php' },
-  Shell: { color: '#89e051', files: 'sh bash zsh fish' },
-  PowerShell: { color: '#2f6fb5', files: 'ps1 psm1' },
-  SQL: { color: '#e38c00', files: 'sql' },
-  Vue: { color: '#41b883', files: 'vue' },
-  Svelte: { color: '#ff3e00', files: 'svelte' },
-  Dart: { color: '#00b4ab', files: 'dart' },
-  Lua: { color: '#5c6bc0', files: 'lua' },
-  Luau: { color: '#00a2ff', files: 'luau' },
-  R: { color: '#198ce7', files: 'r' },
-  Scala: { color: '#c22d40', files: 'scala sc' },
-  Elixir: { color: '#8e6fa8', files: 'ex exs' },
-  Haskell: { color: '#7d6fa3', files: 'hs' },
-  GDScript: { color: '#478cbf', files: 'gd' },
-  Zig: { color: '#ec915c', files: 'zig' },
-  Terraform: { color: '#844fba', files: 'tf hcl' },
-  Dockerfile: { color: '#4d8ba0', files: 'dockerfile' },
-  Makefile: { color: '#5fa04e', files: 'makefile mk' },
-}
-
-const LANGUAGE_OF: ReadonlyMap<string, string> = new Map(
-  Object.entries(LANGUAGES).flatMap(([name, { files }]) => files.split(' ').map(file => [file, name] as const)),
-)
-
-function languageOf(path: string): string | undefined {
-  const file = path.split(/[\\/]/).pop()!.toLowerCase()
-  return LANGUAGE_OF.get(file) ?? (file.includes('.') ? LANGUAGE_OF.get(file.split('.').pop()!) : undefined)
-}
 
 const linesIn = (text: string) => (text === '' ? [] : text.replace(/\r?\n$/, '').split('\n'))
 
@@ -595,6 +550,7 @@ const compactsText = ({ compactsAt }: Live): string => (compactsAt === undefined
 const isNearCompact = ({ contextTokens = 0, compactsAt }: Live): boolean => typeof compactsAt === 'number' && contextTokens >= compactsAt * 0.9
 
 async function openSession($: EngineInterface) {
+  touchProject(true)
   await quietly($, () => bringOver($))
   const id = await $.session.id()
   const usage = await $.session.usage()
@@ -661,7 +617,7 @@ async function show($: EngineInterface, cause: 'person' | 'figures') {
   const now = await $.clock.now()
   const { isCustomizing, countdown } = await read($, view)
   if (cause !== 'person' && (now - typedAt < 10_000 || now - scrolledAt < 2000 || isCustomizing)) return
-  const next: Shown = { live: await read($, live), lifetime: await read($, lifetime), credits: await read($, credits), now }
+  const next: Shown = { live: await read($, live), lifetime: await read($, lifetime), credits: await read($, credits), project: await getProject($), now }
   // Times are told to the minute, and countdowns to the second run by themselves. Where they
   // cannot, the pane is drawn each second for them.
   const isOpen = isPaneSeen || (await getPlace($)).line === 'usage'
@@ -680,6 +636,8 @@ async function tick($: EngineInterface, isMinute: boolean) {
   // Customizing that was left open ends by itself, as the figures stand still meanwhile.
   if ((await read($, view)).isCustomizing && (await $.clock.now()) - customizedAt > 120_000) await update($, view, v => ({ ...v, isCustomizing: false }))
   if (!isSeen) return
+  // Not waited for: a large project can take git a while.
+  void quietly($, () => countProject($))
   await measure($, await $.session.usage())
   await show($, 'figures')
 }
@@ -709,8 +667,15 @@ function codeText(code: Code = {}): string {
   return `+${short(added)} −${short(removed)} (${names.map(([name, n]) => `${name} ${short(n.added)}`).join(', ')})`
 }
 
+// "11,431 lines in 25 files, mostly TypeScript"
+const projectText = ({ lines, files, language }: Project): string =>
+  `${lines.toLocaleString('en-US')} ${lines === 1 ? 'line' : 'lines'} ${inFiles({ files, language })}`
+const inFiles = ({ files, language }: Pick<Project, 'files' | 'language'>): string => `in ${files.toLocaleString('en-US')} ${files === 1 ? 'file' : 'files'}, mostly ${language}`
+
 // The pane's main figures as plain lines, for /info where no pane can be drawn.
 async function summary($: EngineInterface): Promise<string> {
+  if ((await getProject($)) === null) await countProject($)
+  const project = await getProject($)
   const kept = await read($, live)
   const s = soFar(kept, kept)
   const life = soFar(await read($, lifetime), kept)
@@ -727,6 +692,7 @@ async function summary($: EngineInterface): Promise<string> {
     `Cost (est.): ${usd(s.costUsd)} this session · ${usd(life.costUsd)} all time`,
     `Tokens: ${short(total(s))} this session · ${short(total(life))} all time`,
     `Lines of code: ${codeText(s.code)} this session · ${codeText(life.code)} all time`,
+    ...(project ? [`Whole project: ${projectText(project)}`] : []),
     `Messages: ${s.messages} · Replies: ${s.replies} · Sessions: ${short(life.sessions)}`,
   )
   if (s.model !== '') lines.push(`Model: ${modelName(s.model)}`)
@@ -780,9 +746,10 @@ function stacked($: EngineInterface, e: RenderInput<'AbovePrompt'>, rows: (Rende
 }
 
 // What the line tells, from all of it down to the two pages' names.
-type LinePlan = { gauges: 'all' | 'limits' | 'fullest' | 'none'; hasNotes?: boolean; hasCost?: boolean; hasRings?: boolean; isTight?: boolean; isBrief?: boolean; isTiny?: boolean }
+type LinePlan = { gauges: 'all' | 'limits' | 'fullest' | 'none'; hasNotes?: boolean; hasCost?: boolean; isRounded?: boolean; hasRings?: boolean; isTight?: boolean; isBrief?: boolean; isTiny?: boolean }
 const LINE_PLANS: LinePlan[] = [
   { gauges: 'all', hasNotes: true, hasCost: true, hasRings: true },
+  { gauges: 'all', hasNotes: true, hasCost: true, isRounded: true, hasRings: true },
   { gauges: 'all', hasCost: true, hasRings: true },
   { gauges: 'all', hasRings: true },
   { gauges: 'all' },
@@ -809,6 +776,7 @@ async function drawUsage($: EngineInterface, e: Site, isOpen: boolean, repeat?: 
   const s = soFar(kept, kept)
   const life = soFar(figures?.lifetime ?? NO_TOTALS, kept)
   const wallet = figures?.credits ?? null
+  const project = figures?.project ?? null
   const now = figures?.now ?? 0
 
   const row = (label: string, value: string) => (
@@ -844,10 +812,13 @@ async function drawUsage($: EngineInterface, e: Site, isOpen: boolean, repeat?: 
   if (e.component !== 'Pane' && !isOpen) {
     const { bodyColumns } = e.props
     const pinned = await drawPinned($, e)
-    const cost = isUsedUp(s.limits, now) && wallet ? `${usd(creditsLeft(wallet))} credits left` : usd(s.costUsd)
+    // The cents of a hundred dollars and more go before the time a limit resets does.
+    const amount = (n: number, { isRounded }: LinePlan) => (isRounded && n >= 100 ? `$${Math.round(n)}` : usd(n))
+    const cost = (one: LinePlan) => (isUsedUp(s.limits, now) && wallet ? `${amount(creditsLeft(wallet), one)} credits left` : amount(s.costUsd, one))
     // How far it is always shows; its name is what gives way.
     const nameRoom = ({ isTight, isTiny }: LinePlan) => (isTiny ? 0 : isTight ? 14 : 24)
     const far = ({ isBrief }: LinePlan) => (repeating === undefined ? '' : isBrief ? repeating.short : repeating.isHeld ? repeating.next : repeating.run)
+    const usageName = ({ isTight }: LinePlan) => (isTight ? 'Usage' : PAGE_NAMES.usage)
     const [fullest] = gauges.filter(({ id }) => id !== 'context').sort((a, b) => (b.percent ?? 0) - (a.percent ?? 0))
     const told = ({ gauges: some, hasNotes }: LinePlan) =>
       gauges
@@ -858,9 +829,9 @@ async function drawUsage($: EngineInterface, e: Site, isOpen: boolean, repeat?: 
       LINE_PLANS.find(one => {
         const parts = [
           ...told(one).map(({ text }) => text.length + (one.hasRings ? 3.2 : 0)),
-          ...(one.hasCost ? [cost.length] : []),
+          ...(one.hasCost ? [cost(one).length] : []),
           ...(repeating ? [shorten(repeating.name, nameRoom(one)).length + far(one).length + 4, buttonWidth(one.isTight ? 'Stop' : 'Stop repeating')] : []),
-          buttonWidth('Usage') + 1 + buttonWidth('Prompts'),
+          buttonWidth(usageName(one)) + 1 + buttonWidth(PAGE_NAMES.prompts),
         ]
         return parts.reduce((sum, width) => sum + width + 2.3, 2) <= bodyColumns
       }) ?? LINE_PLANS.at(-1)!
@@ -892,10 +863,10 @@ async function drawUsage($: EngineInterface, e: Site, isOpen: boolean, repeat?: 
           </Box>
         ))}
         <Box flexGrow={1} />
-        {plan.hasCost && caption(cost)}
+        {plan.hasCost && caption(cost(plan))}
         <Box flexDirection="row" alignItems="center" columnGap={1} flexShrink={0} marginRight={flush} key="open">
-          {open('usage', 'Usage')}
-          {open('prompts', 'Prompts')}
+          {open('usage', usageName(plan))}
+          {open('prompts', PAGE_NAMES.prompts)}
         </Box>
       </Box>
     )
@@ -1127,7 +1098,7 @@ async function drawUsage($: EngineInterface, e: Site, isOpen: boolean, repeat?: 
       ))}
     </Box>
   )
-  const breakdown = (id: string, title: string, rows: Row[], sums: Omit<Row, 'color'>[]) => {
+  const breakdown = (id: string, title: string, rows: Row[], sums: Omit<Row, 'color'>[], foot?: RenderChildren) => {
     const { size, shape } = lookOf(set, id)
     const isPie = Svg !== undefined && shape === 'ring'
     const { height, track } = barStyle(0, isTerminal, size)
@@ -1170,6 +1141,7 @@ async function drawUsage($: EngineInterface, e: Site, isOpen: boolean, repeat?: 
           ),
         )}
         {sums.map(sum => line(`${sum.label}-sum`, <Text weight="semibold">{sum.label}</Text>, number(sum.session, true), number(sum.all, true)))}
+        {foot}
       </Box>
     )
   }
@@ -1189,12 +1161,20 @@ async function drawUsage($: EngineInterface, e: Site, isOpen: boolean, repeat?: 
 
   // The languages most written, all time; past five, the rest go together.
   const code = () => {
+    // All the code there is, next to what Claude wrote of it.
+    const whole = project && (
+      <Box flexDirection="column" marginTop={isTerminal ? 0 : 0.5} key="project">
+        {heading('Whole project', project.lines.toLocaleString('en-US'))}
+        {caption(inFiles(project))}
+      </Box>
+    )
     const names = Object.keys(life.code ?? {}).sort((a, b) => life.code![b]!.added - life.code![a]!.added)
     if (names.length === 0) {
       return (
         <Box flexDirection="column" key="code">
           {heading('Lines of code')}
-          {caption('None written yet.')}
+          {caption('None written by Claude yet.')}
+          {whole}
         </Box>
       )
     }
@@ -1206,7 +1186,7 @@ async function drawUsage($: EngineInterface, e: Site, isOpen: boolean, repeat?: 
     return breakdown('code', 'Lines of code', rows, [
       { label: 'Added', session: linesOf(s.code).added, all: linesOf(life.code).added },
       { label: 'Removed', session: linesOf(s.code).removed, all: linesOf(life.code).removed },
-    ])
+    ], whole)
   }
 
   const costed = Object.keys(life.sessionCosts ?? {}).length
@@ -1559,6 +1539,7 @@ export const register: Register = on => {
       }
       const { added, removed } = linesOf(code)
       if (added + removed === 0) return
+      touchProject()
       await sync($)
       await count($, { code })
     })
@@ -1594,7 +1575,13 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
-    if (!e.agentId) await quietly($, () => turnEnded($, e.reason, e.turnId))
+    if (!e.agentId)
+      await quietly($, async () => {
+        const rest = await turnEnded($, e.reason, e.turnId)
+        // Right when it is due. The tick above still sends what can't go by then.
+        if (rest !== undefined) $.clock.after(rest, () => void quietly($, () => sendDue($, () => nearLimit($))))
+      })
+    touchProject()
     const u = e.usage
     if (u) {
       const used = tokensOf(u)
