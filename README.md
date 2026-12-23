@@ -8,9 +8,9 @@ A Claude Code mod that puts two things a press away, in one quiet line above the
 
 *Drawn from the mod's own layout with sample figures.*
 
-It used to be two mods, Usage Dial and Prompt Keeper. Have one of them? See [Moving from Usage Dial or Prompt Keeper](#moving-from-usage-dial-or-prompt-keeper).
+**New here?** [Install it](#install), then take the [first steps](#first-steps). **Have it already?** See [how to update](#update).
 
-**Want it in every chat?** [Two steps](#in-every-chat), about a minute.
+It used to be called Usage Panel and then Usage Dial, and it now includes Prompt Keeper. If you have one of those, [remove it first](#moving-from-an-older-version): the new name doesn't replace the old one.
 
 **In the desktop app** it is one line above the message box: context, session and week with their circles, and the cost. **Usage** and **Prompts** open in the same place, and **Close** folds them up again. Pick a prompt and it goes in the message box, and the line folds up by itself. If you'd rather have a page beside the conversation, **Side panel** puts it there, under a tab that the app labels as a plugin's.
 
@@ -110,74 +110,100 @@ The file's name is the prompt's name. A project's prompts only ever go in the me
 
 ## Install
 
-Needs Claude Code 2.1.339 or newer (`claude --version`).
+Where you use Claude Code decides where to install it. For every chat, do both: once on your account, and once on each computer.
 
-### In every chat
+| Where you chat | Where to install it |
+| --- | --- |
+| Cloud chats in Claude Code | [On your Claude account](#on-your-claude-account) |
+| Chats the desktop app runs on your computer (**Local**) | [On that computer](#on-your-computer) |
+| Claude Code in a terminal | Either one |
+| Ordinary Claude chats | Not possible: only Claude Code runs mods |
 
-Two steps, once each, cover every Claude Code chat you start.
+It needs Claude Code 2.1.339 or newer. In the desktop app, keep the app up to date; in a terminal, check with `claude --version`.
 
-**1. Add it to your Claude account.** This is for cloud chats, and for any terminal where you're signed in to Claude.
+### On your Claude account
 
-1. Open [claude.ai/customize/plugins](https://claude.ai/customize/plugins).
+1. Open [claude.ai/customize/plugins](https://claude.ai/customize/plugins). Check that you're signed in with the account you use for Claude Code.
 2. Choose **Add → Add marketplace → Add from a repository**, and enter `Liminality-Visions/Info-Plus-for-Claude`.
-3. Under **Discover**, find Info+ and choose **Add**. Don't skip this one: the marketplace alone doesn't install anything.
+3. Under **Discover**, open **Info+ for Claude** and choose **Add** there. Step 2 only makes it available; this step installs it.
+4. Turn on **Sync automatically** for the marketplace, so new versions reach your account by themselves.
+5. Start a new cloud chat. Chats that are already open don't change.
 
-**2. Install it on each computer you use.** This is for chats that the desktop app runs on that computer. In a terminal:
+### On your computer
+
+In a terminal:
 
 ```bash
 claude plugin install info-plus --marketplace Liminality-Visions/Info-Plus-for-Claude
 ```
 
-Or in the desktop app: click + next to the message box, then Plugins → Add marketplace with `Liminality-Visions/Info-Plus-for-Claude`, then Add plugin.
+No terminal, or it doesn't know `claude`? In the desktop app, do one of these in a new chat that runs on your computer (choose **Local**, not a cloud environment):
 
-Now start a new chat, as open ones don't change. In the desktop app, the line shows above the message box. Anywhere else, run `/info`.
+- Click **+** next to the message box, then **Plugins → Add marketplace**. Enter `Liminality-Visions/Info-Plus-for-Claude`, then choose **Add plugin**.
+- Or paste this message, and Claude does it for you:
 
-Good to know:
-
-- It works in Claude Code only. Ordinary Claude chats don't run mods.
-- Each cloud chat starts on a fresh machine, so there "All time" covers that chat alone, and your credit balance and saved prompts aren't there. Prompts in a project's `.claude/prompts` are.
-- Where a computer has both copies, the one installed on it is the one that runs.
-- If cloud chats still start without it, open your cloud environment's settings, put this in **Setup script**, and start a new chat:
-
-  ```bash
-  timeout 60 claude plugin install info-plus --marketplace Liminality-Visions/Info-Plus-for-Claude || true
+  ```
+  Install the Claude Code plugin info-plus on this computer: run `claude plugin install info-plus --marketplace Liminality-Visions/Info-Plus-for-Claude`. If `claude` isn't found, use the program named by the environment variable CLAUDE_CODE_EXECPATH. Then run `claude plugin list` and tell me whether info-plus is there and enabled.
   ```
 
-### Only where you are now
+Then start another new chat. Where a computer has this copy and the one from your account, this one runs.
 
-At the prompt of a Claude Code terminal session:
+## First steps
 
+1. **Find it.** In the desktop app it is the line above the message box. In a terminal, run `/info`: it opens by itself only in the fullscreen layout, at least 144 columns wide, and where there is no room beside the conversation it shows a short version above the prompt.
+2. **Send a message.** The plan limits show after Claude's first reply.
+3. **Add your credit balance**, if you use usage credits: press **Usage → Add balance**, or run `/info 12.78` with your own figure.
+4. **Try a prompt.** Press **Prompts**, add one of the starters, and press **Use**. It goes in the message box for you to change or send. **New prompt** saves your own.
+5. **Make it yours.** **Customize**, on the usage page, sets the size and shape of each widget.
+
+Each computer keeps its own totals, balance and prompts. Each cloud chat starts on a fresh machine, so there "All time" covers that chat alone, and your balance and saved prompts aren't there. Prompts in a project's `.claude/prompts` are.
+
+## Update
+
+The copy on your account and the copy on each computer update separately. The newest version is at the top of the [changelog](CHANGELOG.md). Yours is at the end of **Usage → Show details**. If they differ, update the copy that chat uses. An older version keeps working until you do.
+
+| Copy | By hand, after a new version | By itself |
+| --- | --- | --- |
+| On your Claude account (cloud chats) | On [claude.ai/customize/plugins](https://claude.ai/customize/plugins), choose **Check for updates** for the marketplace | Turn on **Sync automatically** for the marketplace, once |
+| On a computer | Run the two commands below | In a terminal session, run `/plugin`, open **Marketplaces → info-plus** and turn on auto-update, once |
+
+```bash
+claude plugin marketplace update info-plus
 ```
-/plugin install info-plus --marketplace Liminality-Visions/Info-Plus-for-Claude
+
+```bash
+claude plugin update info-plus@info-plus
 ```
 
-Answer `y` to add the marketplace, then press Enter to pick the user scope. It is there straight away, and in every session on that machine after that.
+Then start a new chat, as open ones keep the version they started with. Your totals, balance, prompts and settings stay.
 
-In a terminal it opens by itself only where it fits beside the conversation: in Claude Code's fullscreen layout, at least 144 columns wide. Anywhere else, run `/info`. Where there is no room beside the conversation, it shows a short version above the prompt.
+### Moving from an older version
 
-### Moving from Usage Dial or Prompt Keeper
+Usage Panel, Usage Dial and Prompt Keeper stay installed under their own names, so remove the ones you have before you install Info+. Close your other Claude Code sessions, then run the lines for what you have. A line for one you don't have only says that it wasn't found.
 
-Close your other Claude Code sessions. If you have **Usage Dial**, remove its marketplace first, or the install above won't find the new name:
+**Usage Panel** (0.3 and older):
+
+```bash
+claude plugin marketplace remove claude-usage-panel
+```
+
+**Usage Dial** (0.4 and 0.5):
 
 ```bash
 claude plugin marketplace remove usage-dial
 ```
 
-(For **Usage Panel**, the name before that, it is `claude-usage-panel`.) If you have **Prompt Keeper**, remove it too, as both use the same commands:
+**Prompt Keeper**, which uses the same commands as Info+:
 
 ```bash
 claude plugin uninstall prompt-keeper@prompt-keeper
 ```
 
-Then install Info+ as above. Your totals, credit balance, saved prompts and settings stay on your computer, and Info+ takes them over the first time it runs.
+Then [install Info+](#on-your-computer). Your totals, credit balance, saved prompts and settings stay on your computer, and Info+ takes them over the first time it runs.
 
-### Update or remove
+### Remove it
 
-To update, run `claude plugin marketplace update info-plus`, then `claude plugin update info-plus@info-plus`, and start a new session. Claude Code doesn't update it by itself unless you turn on auto-update for this marketplace in `/plugin`.
-
-The copy on your account is updated on [claude.ai/customize/plugins](https://claude.ai/customize/plugins), with **Check for updates**, or by itself if you turn on **Sync automatically** for the marketplace.
-
-To remove it, run `/p-export` first if you want a backup of your prompts, then `claude plugin uninstall info-plus@info-plus`. Remove it from your account on the same page you added it.
+Run `/p-export` first if you want a backup of your prompts. On a computer, run `claude plugin uninstall info-plus@info-plus`. On your account, remove it on the page where you added it.
 
 ## Commands
 
@@ -202,6 +228,15 @@ Claude Code doesn't give mods the credit balance, so you enter it once and the p
 ## Troubleshooting
 
 - **Nothing shows.** Run `/info`. If Claude Code doesn't know the command, check that `claude --version` is 2.1.339 or newer and that `claude plugin list` shows info-plus as enabled, then start a new session.
+- **It shows in cloud chats but not on your computer, or the other way round.** They are separate installs. See [Install](#install) for the one that is missing.
+- **A new chat still opens Usage Panel or Usage Dial.** The old version is still installed on that computer. See [Moving from an older version](#moving-from-an-older-version).
+- **Cloud chats don't have it.** On [claude.ai/customize/plugins](https://claude.ai/customize/plugins), check that Info+ itself is added, not only its marketplace, and that you're signed in with the same account. If they still start without it, put this in **Setup script** in your cloud environment's settings, and start a new chat:
+
+  ```bash
+  timeout 60 claude plugin install info-plus --marketplace Liminality-Visions/Info-Plus-for-Claude || true
+  ```
+
+- **A chat has an older version.** Its copy hasn't been updated yet. See [Update](#update).
 - **It says "No limit reading yet" or "Waiting for the first reply".** Claude Code passes those figures on with Claude's replies, so they come with the first one. An API key has no plan limits to show.
 - **The credit balance is off.** It is an estimate. Press **Update balance** and type in the current figure.
 - **`/prompts` or `/p` opens something else.** Another plugin has that command, such as Prompt Keeper if it is still installed. Remove it and start a new session.
@@ -246,7 +281,7 @@ claude plugin validate . --profile directory
 claude plugin test .
 ```
 
-The version lives in `.claude-plugin/plugin.json`. Raise it with every release, or installed copies won't update.
+The version lives in `.claude-plugin/plugin.json`. Raise it with every release, or installed copies won't update, and say what changed in `CHANGELOG.md`.
 
 ## License
 
