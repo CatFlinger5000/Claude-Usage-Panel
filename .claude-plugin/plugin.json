@@ -7,13 +7,13 @@
     "name": "CatFlinger5000",
     "url": "https://github.com/CatFlinger5000"
   },
-  "homepage": "https://github.com/CatFlinger5000/Info-Plus-for-Claude",
-  "repository": "https://github.com/CatFlinger5000/Info-Plus-for-Claude",
+  "homepage": "https://github.com/Liminality-Visions/Info-Plus-for-Claude",
+  "repository": "https://github.com/Liminality-Visions/Info-Plus-for-Claude",
   "license": "MIT",
   "icon": "./.claude-plugin/icon.svg",
-  "documentationUrl": "https://github.com/CatFlinger5000/Info-Plus-for-Claude#readme",
-  "supportUrl": "https://github.com/CatFlinger5000/Info-Plus-for-Claude/issues",
-  "privacyPolicyUrl": "https://github.com/CatFlinger5000/Info-Plus-for-Claude#your-data",
+  "documentationUrl": "https://github.com/Liminality-Visions/Info-Plus-for-Claude#readme",
+  "supportUrl": "https://github.com/Liminality-Visions/Info-Plus-for-Claude/issues",
+  "privacyPolicyUrl": "https://github.com/Liminality-Visions/Info-Plus-for-Claude#your-data",
   "keywords": [
     "usage",
     "tokens",
