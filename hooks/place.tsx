@@ -151,7 +151,7 @@ export function header(
     { id: 'prompts', name: 'Prompts' },
   ] as const
   return (
-    <Box flexDirection="row" alignItems="center" justifyContent="space-between" gap={1} width={isWide ? '100%' : undefined} marginBottom={below} key="header">
+    <Box flexDirection="row" flexWrap={isWide ? undefined : 'wrap'} alignItems="center" justifyContent="space-between" gap={1} width={isWide ? '100%' : undefined} marginBottom={below} key="header">
       <Box flexDirection="row" alignItems="center" columnGap={1} marginLeft={left ? 0 : flush} key="pages">
         {left ??
           // Both are buttons, so that neither moves when the other is turned to.

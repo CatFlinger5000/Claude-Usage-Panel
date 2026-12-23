@@ -4,7 +4,7 @@ import { describe, expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { AgentInfo, SessionRateLimit, TurnCompleteReason } from 'claude-code'
 
-import { NOW, ROOT, stage } from './stage'
+import { IN_APP, NOW, ROOT, stage } from './stage'
 import type { Stage } from './stage'
 import type { PromptLibrary } from '../../types'
 
@@ -74,7 +74,7 @@ const answers = async ($: Engine) => {
 const rest = async (so: Stage) => so.clock.advance(7000)
 
 const open = async ($: Engine, so: Stage) => {
-  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true })
+  await $.session.start(IN_APP)
 
   return so
 }
@@ -243,7 +243,7 @@ describe('it stops', () => {
     const so = await open($, stage(on, { prompts: PROMPTS }))
     await send($, so, 'forever')
     await answers($)
-    await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true })
+    await $.session.start(IN_APP)
     expect(so.toasts.at(-1)).toMatch(/the session started anew/)
     await rest(so)
     expect(so.sent.length).toBe(1)
@@ -317,13 +317,30 @@ for (const surface of ['desktop', 'terminal', 'vscode', 'mobile'] as const) {
     const so = await open($, stage(on, { prompts: PROMPTS }))
     const ui = await $.ui.mount({ ...LINE, surface })
     expect(await ui.find({ key: 'repeat-stop' })).toBeUndefined()
+    // In the desktop app it is told in the line itself, which stays one line high.
+    const isLine = surface === 'desktop'
+    type Node = { props?: { flexDirection?: string }; children?: unknown[] }
+    const rows = async () => {
+      const { props, children } = (await ui.drawn()) as unknown as Node
+
+      return props?.flexDirection === 'column' ? children?.length : 1
+    }
+    const before = await rows()
+    const told = (run: string, next = '') =>
+      isLine ? run : `Repeating fix · ${run}${next}`
     await send($, so, 'fix')
     await begins($)
-    expect(await ui.find({ text: 'Repeating fix · run 1 of 3' })).toBeDefined()
+    expect(await ui.find({ text: told('run 1 of 3') })).toBeDefined()
     await ends($)
-    expect(await ui.find({ text: /run 1 of 3 · the next one goes soon/ })).toBeDefined()
+    expect(
+      await ui.find({ text: told('run 1 of 3', ' · the next one goes soon') }),
+    ).toBeDefined()
     await rest(so)
-    expect(await ui.find({ text: 'Repeating fix · run 2 of 3' })).toBeDefined()
+    expect(await ui.find({ text: told('run 2 of 3') })).toBeDefined()
+    if (isLine) {
+      expect(await rows()).toBe(before)
+      expect(await ui.find({ key: 'open-prompts' })).toBeDefined()
+    }
     await ui.press({ key: 'repeat-stop' })
     expect(await ui.find({ key: 'repeat-stop' })).toBeUndefined()
     expect(so.toasts.at(-1)).toMatch(/won't be sent again/)
@@ -461,7 +478,7 @@ describe('sent behind another answer', () => {
     })
     const so = await open($, stage(on, { prompts: PROMPTS }))
     const ui = await $.ui.mount({ ...LINE, surface: 'desktop' })
-    const held = 'Repeating fix · run 1 of 3 · waits for your message'
+    const held = 'waits for your message'
     const interrupt = async () => {
       await run($, 'p', 'fix')
       await begins($)
@@ -479,11 +496,11 @@ describe('sent behind another answer', () => {
     expect(so.sent.length).toBe(1)
     await type($, 'Go on.')
     await begins($)
-    expect(await ui.find({ text: 'Repeating fix · run 1 of 3' })).toBeDefined()
+    expect(await ui.find({ text: 'run 1 of 3' })).toBeDefined()
     await ends($)
     await rest(so)
     expect(so.sent.length).toBe(3)
-    expect(await ui.find({ text: 'Repeating fix · run 2 of 3' })).toBeDefined()
+    expect(await ui.find({ text: 'run 2 of 3' })).toBeDefined()
     // A later refusal is no longer about that stop.
     so.refusal = 'a limit was reached'
     await answers($)
@@ -668,4 +685,111 @@ test('while it repeats, no page is nested deeper than the desktop app draws', as
     await ui.press({ key: 'close' })
     await ui.unmount()
   }
+})
+
+test('it shows from the press of Enter, before Claude has the message', async ($, on) => {
+  const so = await open($, stage(on, { prompts: PROMPTS }))
+  const ui = await $.ui.mount({ ...LINE, surface: 'desktop' })
+  await run($, 'p', 'fix')
+  const free = hold(so)
+  const sending = type($, 'Fix the next failing test.')
+  for (let tries = 0; tries < 100 && so.sent.length === 0; tries++) {
+    await ui.redraw()
+  }
+  await ui.redraw()
+  expect(await ui.find({ text: 'run 1 of 3' })).toBeDefined()
+  free()
+  await sending
+  await answers($)
+  await rest(so)
+  expect(so.sent.length).toBe(2)
+  await run($, 'p-stop')
+
+  // Turned down, it is in the box still, and repeats once it does go.
+  await run($, 'p', 'fix')
+  so.refusal = 'not now'
+  await type($, 'Fix the next failing test.')
+  await ui.redraw()
+  expect(await ui.find({ key: 'repeat-stop' })).toBeUndefined()
+  so.refusal = undefined
+  await type($, 'Fix the next failing test.')
+  await ui.redraw()
+  expect(await ui.find({ text: 'run 1 of 3' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('what Claude Code takes only from the person goes in the message box', async ($, on) => {
+  const so = await open($, stage(on, { prompts: PROMPTS }))
+  const ui = await $.ui.mount({ ...LINE, surface: 'desktop' })
+  const press = async (name: string) => {
+    await ui.press({ key: 'open-prompts' }).catch(() => undefined)
+    await ui.press({ key: `send:${name}` })
+    for (let tries = 0; tries < 20; tries++) {
+      await ui.redraw()
+    }
+  }
+  so.refusal = 'the session was stopped and nobody has sent input since'
+  await press('fix')
+  expect(so.box.text).toBe('Fix the next failing test.')
+  expect(so.toasts.at(-1)).toMatch(/Press Enter to send it: .*only from you right now \(the session was stopped.*up to 3 times\.$/)
+  expect(await ui.find({ key: 'repeat-stop' })).toBeUndefined()
+  so.refusal = undefined
+  await type($, so.box.text)
+  await answers($)
+  await rest(so)
+  expect(so.sent.length).toBe(2)
+  await run($, 'p-stop')
+
+  // A draft is never written into.
+  so.box = { text: 'my own words', cursor: 12 }
+  so.refusal = 'not now'
+  await press('once')
+  expect(so.box.text).toBe('my own words')
+  expect(so.toasts.at(-1)).toBe('"once" was not sent: not now')
+  await ui.unmount()
+})
+
+test('a prompt that waits for Claude says so', async ($, on) => {
+  const so = await open($, stage(on, { prompts: PROMPTS }))
+  const ui = await $.ui.mount({ ...LINE, surface: 'desktop' })
+  await ui.press({ key: 'open-prompts' })
+  const free = hold(so)
+  const sending = ui.press({ key: 'send:once' })
+  for (let tries = 0; tries < 100 && so.sent.length === 0; tries++) {
+    await ui.redraw()
+  }
+  expect(so.toasts).toEqual([])
+  await so.clock.advance(1500)
+  expect(so.toasts).toEqual(['"once" goes as soon as Claude is done.'])
+  free()
+  await sending
+  await ui.unmount()
+})
+
+test('an app that does not say what is in the box keeps no one waiting', async ($, on) => {
+  const kept = stage(on, { prompts: PROMPTS })
+  let isMute = false
+  const so = await open($, kept)
+  const never = new Promise<void>(() => undefined)
+  so.reading = async () => {
+    if (isMute) await never
+  }
+  const ui = await $.ui.mount({ ...LINE, surface: 'desktop' })
+  await ui.press({ key: 'open-prompts' })
+  isMute = true
+  let isDone = false
+  const pressing = ui.press({ key: 'use:fix' }).then(() => (isDone = true))
+  // Claude Code looks at the box again once it has put something in it.
+  const start = so.clock.now()
+  while (!isDone) {
+    await ui.redraw()
+    await so.clock.advance(100)
+  }
+  await pressing
+  expect(so.clock.now() - start).toBeLessThan(3000)
+  expect(so.box.text).toBe('Fix the next failing test.')
+  await type($, so.box.text)
+  await ui.redraw()
+  expect(await ui.find({ text: 'run 1 of 3' })).toBeDefined()
+  await ui.unmount()
 })

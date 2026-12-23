@@ -21,6 +21,7 @@ import { count, markUsed } from './library'
 import {
   arm,
   begin,
+  disarm,
   drop,
   howOften,
   isCommand,
@@ -43,6 +44,10 @@ export type Target =
 
 /** Milliseconds a command gets to end before the prompt it asked for is sent. */
 const SEND_LATER = 50
+/** After this long the person is told what a prompt they sent is waiting for. */
+const SLOW = 1200
+/** This long a press on a button waits for the app to answer about the message box. */
+const QUICK = 700
 
 /** What came of using a prompt; `isDone` is false where it went nowhere. */
 export type Outcome = { isDone: boolean; text: string }
@@ -98,6 +103,23 @@ export async function focusOn($: EngineInterface, key: string): Promise<void> {
     await focusOnKey($, key)
   } catch {
     // The page still works by mouse and by Tab.
+  }
+}
+
+/**
+ * What the app answers, or undefined where it takes its time. Claude Code waits
+ * five seconds for it, which is long after a press on a button.
+ */
+async function soon<T>($: EngineInterface, asked: Promise<T>): Promise<T | undefined> {
+  let isLate = (_: undefined): void => {}
+  const late = new Promise<undefined>(resolve => {
+    isLate = resolve
+  })
+  const timer = $.clock.after(QUICK, () => isLate(undefined))
+  try {
+    return await Promise.race([asked, late])
+  } finally {
+    timer.cancel()
   }
 }
 
@@ -182,22 +204,42 @@ async function putInBox(
   cursor: number | undefined,
   draft: string | undefined,
 ): Promise<Outcome> {
-  const box = await $.prompt.read()
+  const told = await soon($, $.prompt.read())
+  const box = told ?? { text: '', cursor: 0 }
   // What `{{draft}}` took in makes way, unless the box has changed since.
   const isOverDraft = draft !== undefined && box.text.trim() === draft
   const before = isOverDraft ? '' : box.text.slice(0, box.cursor)
   const after = isOverDraft ? '' : box.text.slice(box.cursor)
   const gap = before === '' || /\s$/.test(before) ? '' : '\n\n'
   const gapAfter = after === '' || /^\s/.test(after) ? '' : '\n\n'
-  const stop = cursor ?? (gapAfter === '' ? undefined : text.length)
-  const filled = await $.prompt.fill({
+  // With the box unknown, so is where in it the cursor would go.
+  const stop = told && (cursor ?? (gapAfter === '' ? undefined : text.length))
+  const filling = $.prompt.fill({
     text: gap + text + gapAfter,
     mode: isOverDraft ? 'replace' : 'insert',
     ...(stop === undefined ? {} : { cursor: before.length + gap.length + stop }),
   })
-  if (filled.isFilled) {
-    return { isDone: true, text: `"${name}" is in the prompt box.` }
+  const isThere = { isDone: true, text: `"${name}" is in the prompt box.` }
+  const filled = await soon($, filling)
+  if (filled?.isFilled) {
+    return isThere
   }
+  if (filled !== undefined) {
+    return copyInstead($, name, text)
+  }
+  // The app has it, and is slow to say so. Should it not, the person is told then.
+  void filling
+    .then(async ({ isFilled }) => {
+      if (!isFilled) {
+        $.ui.toast((await copyInstead($, name, text)).text)
+      }
+    })
+    .catch(() => {})
+
+  return isThere
+}
+
+async function copyInstead($: EngineInterface, name: string, text: string): Promise<Outcome> {
   const { isCopied } = await $.ui.copy({ text })
 
   return isCopied
@@ -210,32 +252,75 @@ async function putInBox(
 
 let isInteractive = true
 
-/** Told at the start of a session: a `claude -p` run ends with its command. */
+/** Told at the start of a session whether it has a terminal of its own. */
 export const setInteractive = (now: boolean): void => {
   isInteractive = now
 }
 
+/**
+ * Whether there is a conversation to send to. The desktop app and the phone run
+ * Claude Code without a terminal, as `claude -p` does, but draw the session; a
+ * `claude -p` run ends with its command, and is drawn nowhere.
+ */
+async function canSend($: EngineInterface): Promise<boolean> {
+  return isInteractive || (await $.session.surfaces()).length > 0
+}
+
 const notSent = (name: string, why: string): string => `"${name}" was not sent: ${why}`
+
+/** `isSent` where Claude has it, or is about to: only then does it repeat by itself. */
+type Sent = Outcome & { isSent: boolean }
+
+/**
+ * What Claude Code won't take from a mod, as after the person pressed Stop, it takes
+ * from the person: the prompt goes in the message box, unless something is there.
+ */
+async function handOver(
+  $: EngineInterface,
+  name: string,
+  text: string,
+  most: number,
+  why: string,
+): Promise<Sent> {
+  if ((await soon($, $.prompt.read()))?.text.trim() === '') {
+    const note = most === 0 ? '' : armed(name, text, most)
+    if ((await $.prompt.fill({ text, mode: 'insert' })).isFilled) {
+      return {
+        isSent: false,
+        isDone: true,
+        text: `"${name}" is in the message box. Press Enter to send it: Claude Code takes it only from you right now (${why}).${note}`,
+      }
+    }
+    disarm()
+  }
+
+  return { isSent: false, isDone: false, text: notSent(name, why) }
+}
 
 async function sendText(
   $: EngineInterface,
   name: string,
   text: string,
+  most: number,
   repeat?: number,
-): Promise<Outcome> {
-  if (!isInteractive) {
+): Promise<Sent> {
+  if (!(await canSend($))) {
     return {
+      isSent: false,
       isDone: false,
       text: `${notSent(name, 'this run has no conversation')}. It reads:\n\n${text}`,
     }
   }
+  const slow = $.clock.after(SLOW, () => {
+    $.ui.toast(`"${name}" goes as soon as Claude is done.`)
+  })
   try {
     const consent = `Sent the saved prompt "${name}"`
     const sent = await $.prompt.submit({ text, asUser: true, consent })
 
     return sent.drop === undefined
-      ? { isDone: true, text: `Sent "${name}".` }
-      : { isDone: false, text: notSent(name, sent.drop) }
+      ? { isSent: true, isDone: true, text: `Sent "${name}".` }
+      : await handOver($, name, text, most, sent.drop)
   } catch {
     // A command may not wait for a turn while its own hook runs, so the prompt
     // goes out as soon as the command is over.
@@ -251,11 +336,13 @@ async function sendText(
         if (repeat !== undefined) {
           await drop($, repeat)
         }
-        $.ui.toast(notSent(name, why))
+        $.ui.toast((await handOver($, name, text, most, why)).text)
       }
     })
 
-    return { isDone: true, text: `Sending "${name}"…` }
+    return { isSent: true, isDone: true, text: `Sending "${name}"…` }
+  } finally {
+    slow.cancel()
   }
 }
 
@@ -295,19 +382,24 @@ async function deliver(
   const isAsLeft = await watchPage($)
   let outcome: Outcome
   if (how === 'insert' || !isOwn || needsBox(text)) {
+    // Before it is there: the person may be quicker with Enter than the app with its answer.
+    const note = most === 0 ? '' : armed(name, text, most)
     outcome = await putInBox($, name, text, cursor, draft)
     if (outcome.isDone && how === 'send' && isOwn) {
       outcome.text += ' Press Enter to send it: files and commands only work from there.'
     }
-    if (outcome.isDone && most !== 0) {
-      outcome.text += armed(name, text, most)
+    if (outcome.isDone) {
+      outcome.text += note
+    } else if (most !== 0) {
+      disarm()
     }
   } else if (most === 0) {
-    outcome = await sendText($, name, text)
+    outcome = await sendText($, name, text, most)
   } else {
     const id = await begin($, { name, text, most })
-    outcome = await whileSending(() => sendText($, name, text, id))
-    if (!outcome.isDone) {
+    const sent = await whileSending(() => sendText($, name, text, most, id))
+    outcome = { isDone: sent.isDone, text: sent.text }
+    if (!sent.isSent) {
       await drop($, id)
     } else if (await isRepeating($, id)) {
       // It may have been stopped while it waited for Claude.

@@ -16,7 +16,8 @@ const MAX_TAGS = 12
 const MAX_VERSIONS = 10
 /** All the earlier texts of one prompt together, in characters. */
 const MAX_VERSION_TEXT = 100_000
-const MAX_TRASH = 50
+/** So many that only a runaway import gets there: what is in the trash stays its 30 days. */
+const MAX_TRASH = 1000
 export const TRASH_DAYS = 30
 const DAY = 86_400_000
 
@@ -490,6 +491,35 @@ export const restore = (
 }
 
 /** Drops these from the trash for good, and none that got there since. */
+/** Brings back all that is in the trash, the oldest first. */
+export const restoreAll = (library: PromptLibrary): PromptLibrary =>
+  [...library.trash]
+    .reverse()
+    .reduce((so, one) => restore(so, one.prompt.name, one.deletedAt), library)
+
+/**
+ * Starts the library over with `some` prompts. The ones that were there go to the
+ * trash, all of them, but for those that come back the same.
+ */
+export const reset = (
+  library: PromptLibrary,
+  some: readonly NewPrompt[],
+  now: number,
+): PromptLibrary => {
+  const old = library.prompts.filter(
+    own => !some.some(one => one.name === own.name && one.text.trim() === own.text),
+  )
+  const trash = [...old.map(prompt => ({ prompt, deletedAt: now })), ...library.trash]
+
+  const empty: PromptLibrary = {
+    ...library,
+    prompts: [],
+    trash: trash.slice(0, Math.max(MAX_TRASH, old.length)),
+  }
+
+  return some.reduce((so, one) => save(so, one, now), empty)
+}
+
 export const emptyTrash = (
   library: PromptLibrary,
   listed: readonly TrashedPrompt[],

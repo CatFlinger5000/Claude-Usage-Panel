@@ -6,10 +6,10 @@ import { PANE, TITLE, barStyle, getPlace, hasLine, header, isPaneShown, look, op
 import type { Site } from './place'
 import { COMMANDS, runCommand, say, swapInline } from './prompts/commands'
 import { addCommands, bringPrompts, isOwnCommand, loadProject, reason, refresh } from './prompts/keep'
-import { heard, sendDue, startClean, turnBegan, turnEnded } from './prompts/repeat'
+import { hear, sendDue, startClean, turnBegan, turnEnded } from './prompts/repeat'
 import { getPrefs, keepTyped, setLastSent } from './prompts/state'
 import { setInteractive } from './prompts/use'
-import { backToList, drawMenu, drawPinned, drawPrompts, drawRepeat } from './prompts/view'
+import { type Running, backToList, drawMenu, drawPinned, drawPrompts, drawRepeat, running, shorten } from './prompts/view'
 import { savedAs } from './saved'
 
 // Keys in $.store, which every session shares.
@@ -562,6 +562,38 @@ async function loadCredits($: EngineInterface): Promise<Credits | null> {
 // Points the pane at the session that is open now, picking up its counts where they
 // were left. Just after a /clear or a resume a read can still answer the session
 // before, so nothing is carried over from a value with another session's id.
+// The window Claude Code compacts in. It can be set smaller than the model's own, and then a
+// context is full long before the model's window is. `of` is the model's window it was told for.
+let compacting: { of: number; size: number; at?: number | null } | undefined
+let compactingAt = -Infinity
+const COMPACTING_AGE = 10_000
+
+// How full the context is, against the window it is compacted in. That is asked for now and
+// then, as nothing tells of a change made in the settings; with `isNew` it is asked for now.
+async function contextOf($: EngineInterface, { tokens, window, percent }: SessionUsage['context'], isNew = false) {
+  const now = await $.clock.now()
+  if (isNew || compacting?.of !== window || now - compactingAt >= COMPACTING_AGE) {
+    compactingAt = now
+    let told: SessionUsage['context']['breakdown']
+    try {
+      told = (await $.session.usage({ breakdown: 'summary' })).context.breakdown
+    } catch {
+      // The model's own window will do.
+    }
+    compacting = { of: window, size: told?.rawMaxTokens || window, at: told && (told.isAutoCompactEnabled ? told.autoCompactThreshold : null) }
+  }
+  const { size, at } = compacting
+  return {
+    contextTokens: tokens,
+    contextWindow: size,
+    contextPercent: tokens === undefined || size === window ? percent : Math.min(100, Math.round((tokens / size) * 100)),
+    compactsAt: at,
+  }
+}
+
+const compactsText = ({ compactsAt }: Live): string => (compactsAt === undefined ? '' : compactsAt === null ? 'Auto-compact is off' : `Compacts at ${short(compactsAt)}`)
+const isNearCompact = ({ contextTokens = 0, compactsAt }: Live): boolean => typeof compactsAt === 'number' && contextTokens >= compactsAt * 0.9
+
 async function openSession($: EngineInterface) {
   await quietly($, () => bringOver($))
   const id = await $.session.id()
@@ -575,6 +607,7 @@ async function openSession($: EngineInterface) {
   const saved = (await $.store.get(LOOKS_KEY)) as Looks | undefined
   await update($, looks, () => saved ?? {})
   await quietly($, () => recordCost($, id, costUsd, limits))
+  const context = await contextOf($, usage.context, true)
   // Last, since it is what tells `sync` that everything else is in.
   await update($, live, (l): Live => ({
     ...NO_COUNTS,
@@ -583,9 +616,7 @@ async function openSession($: EngineInterface) {
     ...(l.sessionId === id ? l : (kept?.[id] ?? { costBefore: costUsd })),
     sessionId: id,
     startedAt: usage.startedAt,
-    contextTokens: usage.context.tokens,
-    contextWindow: usage.context.window,
-    contextPercent: usage.context.percent,
+    ...context,
     costUsd,
     limits,
   }))
@@ -602,16 +633,11 @@ async function sync($: EngineInterface): Promise<boolean> {
 }
 
 // Takes in the engine's own figures: the context, the limits and the cost.
-async function measure($: EngineInterface, usage: Pick<SessionUsage, 'context' | 'rateLimits' | 'cost'>) {
+async function measure($: EngineInterface, usage: Pick<SessionUsage, 'context' | 'rateLimits' | 'cost'>, isNew = false) {
   // The figures at hand may be the ones of the session before.
   if (await sync($)) return
   const limits = toLimits(usage.rateLimits)
-  const figures = {
-    contextTokens: usage.context.tokens,
-    contextWindow: usage.context.window,
-    contextPercent: usage.context.percent,
-    limits,
-  }
+  const figures = { ...(await contextOf($, usage.context, isNew)), limits }
   const old = await read($, live)
   const costUsd = usage.cost?.usd ?? old.costUsd
   const isSame = JSON.stringify({ ...figures, costUsd }) === JSON.stringify({ ...Object.fromEntries(Object.keys(figures).map(k => [k, old[k as keyof Live]])), costUsd: old.costUsd })
@@ -693,7 +719,7 @@ async function summary($: EngineInterface): Promise<string> {
   const lines = [
     s.contextPercent === undefined
       ? 'Context window: waiting for the first reply'
-      : `Context window: ${s.contextPercent}% (${short(s.contextTokens ?? 0)} of ${short(s.contextWindow)} tokens)`,
+      : [`Context window: ${s.contextPercent}% (${short(s.contextTokens ?? 0)} of ${short(s.contextWindow)} tokens)`, compactsText(s).replace(/^./, first => first.toLowerCase())].filter(Boolean).join(' · '),
     ...s.limits.map(l => [`${limitTitle(l.kind)}: ${l.percentUsed}% used`, l.resetsAt && resetText(l.resetsAt, now)].filter(Boolean).join(' · ')),
   ]
   if (wallet) lines.push(`Usage credits (est.): ${usd(creditsLeft(wallet))}`)
@@ -725,8 +751,9 @@ async function draw($: EngineInterface, e: Site) {
   const isLine = e.component !== 'Pane'
   const { line, pane } = await getPlace($)
   // First on the page and not around it: the desktop app leaves out what is nested too deep.
-  const repeat = e.component === 'Pane' ? undefined : await drawRepeat($, e, line !== null)
-  if ((isLine ? line : pane) !== 'prompts' || (e.component === 'Pane' && e.props.placement === 'widget')) return drawUsage($, e, line !== null, repeat)
+  const isRunning = isLine ? await running($) : undefined
+  const repeat = e.component === 'Pane' || isRunning === undefined ? undefined : drawRepeat($, e, isRunning)
+  if ((isLine ? line : pane) !== 'prompts' || (e.component === 'Pane' && e.props.placement === 'widget')) return drawUsage($, e, line !== null, repeat, isRunning)
   // Nothing of the figures is read here, so that none that moves has a form drawn anew.
   const { Box, apart } = look($, e)
   const { rows, right } = await drawPrompts($, e)
@@ -739,19 +766,38 @@ async function draw($: EngineInterface, e: Site) {
   )
 }
 
-// What is there of these, one under the other.
+// What is there of these, one under the other. They hold buttons, which an app draws taller
+// than a line of text: with less than a whole line between them they stand on each other.
 function stacked($: EngineInterface, e: RenderInput<'AbovePrompt'>, rows: (RenderElement | undefined)[]): RenderElement | undefined {
   const there = rows.filter(row => row !== undefined)
   if (there.length < 2) return there[0]
   const { Box } = $.ui.resolve(e)
   return (
-    <Box flexDirection="column" rowGap={e.surface === 'terminal' ? 0 : 0.5} width="100%">
+    <Box flexDirection="column" rowGap={e.surface === 'terminal' ? 0 : 1} width="100%">
       {there}
     </Box>
   )
 }
 
-async function drawUsage($: EngineInterface, e: Site, isOpen: boolean, repeat?: RenderElement) {
+// What the line tells, from all of it down to the two pages' names.
+type LinePlan = { gauges: 'all' | 'limits' | 'fullest' | 'none'; hasNotes?: boolean; hasCost?: boolean; hasRings?: boolean; isTight?: boolean; isBrief?: boolean; isTiny?: boolean }
+const LINE_PLANS: LinePlan[] = [
+  { gauges: 'all', hasNotes: true, hasCost: true, hasRings: true },
+  { gauges: 'all', hasCost: true, hasRings: true },
+  { gauges: 'all', hasRings: true },
+  { gauges: 'all' },
+  { gauges: 'all', isTight: true },
+  { gauges: 'all', isTight: true, isBrief: true },
+  { gauges: 'limits', isTight: true },
+  { gauges: 'fullest', isTight: true },
+  { gauges: 'none', isTight: true },
+  { gauges: 'none', isTight: true, isBrief: true, isTiny: true },
+]
+
+// About how many of the app's columns a button takes: its words, and the room it puts around them.
+const buttonWidth = (label: string): number => label.length * 1.05 + 1.7
+
+async function drawUsage($: EngineInterface, e: Site, isOpen: boolean, repeat?: RenderElement, repeating?: Running) {
   const { Box, Text, Button, Input, Link, heading, caption, isTerminal, isWide, abreast, width, apart, flush } = look($, e)
   const seat = e.component === 'Pane' ? e.props.placement : 'line'
   const Svg = e.surface === 'terminal' ? undefined : $.ui.resolve(e).Svg
@@ -789,43 +835,71 @@ async function drawUsage($: EngineInterface, e: Site, isOpen: boolean, repeat?: 
     return ms > 0 ? duration(ms) : ''
   }
   const gauges = [
-    { id: 'context', name: 'Context', percent: s.contextPercent, note: '', isShort: false },
+    { id: 'context', name: 'Context', percent: s.contextPercent, note: '', isShort: isNearCompact(s) },
     ...s.limits.map(l => ({ id: l.kind, name: shortTitle(l.kind), percent: l.percentUsed as number | undefined, note: until(l), isShort: pace(l, now)?.isShort === true })),
   ]
 
-  // One quiet line, as the app's own notes about a conversation are. What does not fit is left
-  // out from the least needed on, never wrapped.
+  // One quiet line, as the app's own notes about a conversation are. A prompt that repeats is
+  // told in it too: a row that comes and goes would move everything around it.
   if (e.component !== 'Pane' && !isOpen) {
     const { bodyColumns } = e.props
     const pinned = await drawPinned($, e)
+    const cost = isUsedUp(s.limits, now) && wallet ? `${usd(creditsLeft(wallet))} credits left` : usd(s.costUsd)
+    // How far it is always shows; its name is what gives way.
+    const nameRoom = ({ isTight, isTiny }: LinePlan) => (isTiny ? 0 : isTight ? 14 : 24)
+    const far = ({ isBrief }: LinePlan) => (repeating === undefined ? '' : isBrief ? repeating.short : repeating.isHeld ? repeating.next : repeating.run)
+    const [fullest] = gauges.filter(({ id }) => id !== 'context').sort((a, b) => (b.percent ?? 0) - (a.percent ?? 0))
+    const told = ({ gauges: some, hasNotes }: LinePlan) =>
+      gauges
+        .filter(({ id }) => some === 'all' || (some === 'limits' && id !== 'context') || (some === 'fullest' && id === fullest?.id))
+        .map(gauge => ({ ...gauge, text: [`${gauge.name} ${gauge.percent === undefined ? '–' : `${gauge.percent}%`}`, hasNotes && (gauge.id !== 'seven_day' || gauge.isShort) ? gauge.note : ''].filter(Boolean).join(' · ') }))
+    // What does not fit is left out from the least needed on, never wrapped or cut.
+    const plan =
+      LINE_PLANS.find(one => {
+        const parts = [
+          ...told(one).map(({ text }) => text.length + (one.hasRings ? 3.2 : 0)),
+          ...(one.hasCost ? [cost.length] : []),
+          ...(repeating ? [shorten(repeating.name, nameRoom(one)).length + far(one).length + 4, buttonWidth(one.isTight ? 'Stop' : 'Stop repeating')] : []),
+          buttonWidth('Usage') + 1 + buttonWidth('Prompts'),
+        ]
+        return parts.reduce((sum, width) => sum + width + 2.3, 2) <= bodyColumns
+      }) ?? LINE_PLANS.at(-1)!
     const open = (page: Page, name: string) => (
       <Button key={`open-${page}`} plain dimColor onPress={() => turn($, true, page)}>
         {name}
       </Button>
     )
     const line = (
-      <Box flexDirection="row" alignItems="center" columnGap={2} paddingX={1} width="100%" key="line">
-        {gauges
-          .filter(({ id }) => id !== 'context' || bodyColumns >= 60)
-          .map(({ id, name, percent, note, isShort }) => (
-            <Box flexDirection="row" alignItems="center" columnGap={1} flexShrink={0} key={id}>
-              {Svg && bodyColumns >= 72 && <Svg source={ringSvg(percent ?? 0)} alt="" width={14} height={14} />}
-              {caption(
-                [`${name} ${percent === undefined ? '–' : `${percent}%`}`, bodyColumns >= 80 && (id !== 'seven_day' || isShort) ? note : ''].filter(Boolean).join(' · '),
-                isShort || (percent ?? 0) >= 90 ? 'warning' : undefined,
-                'truncate',
-              )}
-            </Box>
-          ))}
+      <Box flexDirection="row" alignItems="center" columnGap={plan.isTiny ? 1 : 2} paddingX={1} width="100%" key="line">
+        {repeating && (
+          <Box flexDirection="row" alignItems="center" columnGap={1} flexShrink={0} key="repeat">
+            <Text color="suggestion">↻</Text>
+            {!plan.isTiny && caption(shorten(repeating.name, nameRoom(plan)))}
+            {caption(far(plan))}
+          </Box>
+        )}
+        {repeating && (
+          <Box flexShrink={0} key="stop">
+            <Button key="repeat-stop" label="Stop repeating" onPress={repeating.stop}>
+              {plan.isTight ? 'Stop' : 'Stop repeating'}
+            </Button>
+          </Box>
+        )}
+        {told(plan).map(({ id, percent, isShort, text }) => (
+          <Box flexDirection="row" alignItems="center" columnGap={1} flexShrink={0} key={id}>
+            {Svg && plan.hasRings && <Svg source={ringSvg(percent ?? 0)} alt="" width={14} height={14} />}
+            {caption(text, isShort || (percent ?? 0) >= 90 ? 'warning' : undefined, 'truncate')}
+          </Box>
+        ))}
         <Box flexGrow={1} />
-        {bodyColumns >= 72 && caption(isUsedUp(s.limits, now) && wallet ? `${usd(creditsLeft(wallet))} credits left` : usd(s.costUsd))}
+        {plan.hasCost && caption(cost)}
         <Box flexDirection="row" alignItems="center" columnGap={1} flexShrink={0} marginRight={flush} key="open">
           {open('usage', 'Usage')}
           {open('prompts', 'Prompts')}
         </Box>
       </Box>
     )
-    return stacked($, e, [repeat, pinned, line])
+    return stacked($, e, [pinned, line])
   }
 
   // Above the prompt, and as the desktop app's small widget, there is room for a few
@@ -978,7 +1052,8 @@ async function drawUsage($: EngineInterface, e: Site, isOpen: boolean, repeat?: 
     }
     const used = `${short(s.contextTokens ?? 0)} of ${short(s.contextWindow)} tokens`
     const left = `${short(Math.max(0, s.contextWindow - (s.contextTokens ?? 0)))} left`
-    return gauge('context', 'Context window', s.contextPercent, [{ text: isTerminal ? `${used} · ${left}` : used }])
+    const compacts = compactsText(s)
+    return gauge('context', 'Context window', s.contextPercent, [{ text: isTerminal && compacts === '' ? `${used} · ${left}` : used }, { text: compacts, color: isNearCompact(s) ? 'warning' : undefined }])
   }
 
   const limit = (l: Limit) => {
@@ -1326,7 +1401,9 @@ export const register: Register = on => {
       void quietly($, () => $.ui.open({ id: PANE, title: TITLE }))
     }
 
-    return (e.props.hasSurvey ? undefined : stacked($, e, [await drawRepeat($, e), await drawPinned($, e)])) ?? next(e)
+    if (e.props.hasSurvey) return next(e)
+    const repeating = await running($)
+    return stacked($, e, [repeating && drawRepeat($, e, repeating), await drawPinned($, e)]) ?? next(e)
   })
   on('ui.render', { component: 'ContextMenu' }, async ($, e, next) => (await drawMenu($, e)) ?? next(e))
 
@@ -1406,6 +1483,16 @@ export const register: Register = on => {
   })
 
   // One of those another plugin has under the same name is left to it.
+  // The app's own menu for when to compact sends this too, so that a new size shows at once.
+  on('command.run', { command: 'autocompact' }, async ($, e, next) => {
+    const answer = await next(e)
+    await quietly($, async () => {
+      await measure($, await $.session.usage(), true)
+      await show($, 'person')
+    })
+    return answer
+  })
+
   on('command.run', { command: /^(?:prompts|p|p-[a-z0-9_-]+)$/ }, async ($, e, next) => {
     if (!isOwnCommand(e.command)) return next(e)
     try {
@@ -1424,13 +1511,23 @@ export const register: Register = on => {
       if (swapped.stop !== undefined) return { drop: swapped.stop }
       text = swapped.text
     }
-    const result = await next(text === e.text ? e : { ...e, text })
+    let settle = async (_isIn: boolean) => {}
+    if (isTyped) {
+      await quietly($, async () => {
+        settle = await hear($, text, e.turnId)
+      })
+    }
+    let isIn = false
+    let result
+    try {
+      result = await next(text === e.text ? e : { ...e, text })
+      isIn = result.drop === undefined
+    } finally {
+      await quietly($, () => settle(isIn))
+    }
     if (result.drop !== undefined || e.isMeta) return result
     // What /p-save saves when it is given no prompt.
-    if (isTyped) {
-      await quietly($, () => setLastSent($, () => text))
-      await quietly($, () => heard($, text, e.turnId))
-    }
+    if (isTyped) await quietly($, () => setLastSent($, () => text))
     if (!NOT_THE_PERSON.has(e.origin.kind)) {
       await quietly($, async () => {
         await sync($)

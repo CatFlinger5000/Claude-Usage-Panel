@@ -7,6 +7,8 @@ import type { AgentInfo, On, SessionRateLimit } from 'claude-code'
 export const NOW = new Date(2026, 0, 2, 3, 4).getTime()
 export const HOME = '/home/me'
 export const ROOT = '/work/app'
+/** How the desktop app starts a session: without a terminal, as `claude -p` does. */
+export const IN_APP = { cwd: ROOT, surface: null, isInteractive: false } as const
 
 export type Stage = {
   box: { text: string; cursor: number }
@@ -17,6 +19,10 @@ export type Stage = {
   commands: string[]
   opened: string[]
   files: Map<string, string>
+  /** Where the session is drawn: nowhere in a `claude -p` run. */
+  surfaces: 'desktop'[]
+  /** What the app does before it says what is in the message box. */
+  reading?: () => Promise<unknown> | undefined
   /** While true, nothing in the store can be read. */
   isStoreLost: boolean
   /** Files that are there and can't be read. */
@@ -58,6 +64,7 @@ export const stage = (on: On, kept: Kept = {}): Stage => {
     files: new Map(),
     locked: new Set(),
     isStoreLost: false,
+    surfaces: ['desktop'],
     busy: undefined,
     asked: [],
     refusal: undefined,
@@ -115,7 +122,7 @@ export const stage = (on: On, kept: Kept = {}): Stage => {
   on('session.usage', () => ({
     value: { startedAt: NOW, context: { window: 200_000 }, rateLimits: so.limits, cost: { usd: 0 } },
   }))
-  on('session.surfaces', () => ({ value: ['desktop' as const] }))
+  on('session.surfaces', () => ({ value: so.surfaces }))
   on('ui.panes', () => ({ value: [] }))
   // A command no plugin answered, as Claude Code's own run of it would.
   on('command.run', (_, e) => ({ text: `ran ${e.command}` }))
@@ -177,7 +184,11 @@ export const stage = (on: On, kept: Kept = {}): Stage => {
     value: so.selection === undefined ? undefined : { text: so.selection },
   }))
 
-  on('prompt.read', () => ({ value: { ...so.box } }))
+  on('prompt.read', async () => {
+    await so.reading?.()
+
+    return { value: { ...so.box } }
+  })
   on('prompt.fill', (_, e) => {
     if (so.without.has('box')) {
       return { isFilled: false, refusal: 'no_composer' as const }

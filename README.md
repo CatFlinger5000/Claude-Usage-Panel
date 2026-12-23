@@ -18,7 +18,7 @@ It used to be called Usage Panel and then Usage Dial, and it now includes Prompt
 
 ## Usage
 
-- **Context window**: how full it is, and the tokens used.
+- **Context window**: how full it is, measured against the size you have Claude Code compact at (**Auto**, 400K, 1M and so on), and at how many tokens it will. Pick another size and it follows at once.
 - **Plan usage**: your current-session (5-hour) and weekly limits, when each resets, and where each is heading at the pace so far. It warns you when a limit would run out before it resets.
 - **Usage credits**: an estimated balance that counts down while a plan limit is used up, plus your monthly spend limit if you have one.
 - **Cost**: this session and all time. These are Claude Code's own estimates at API rates, not a bill.
@@ -82,7 +82,7 @@ Any prompt can go to Claude again each time Claude finishes, for work that takes
 
 1. Press **Edit** on a prompt and set **Repeat** to a number of times, or to **until I stop it**. The list then marks it with ↻.
 2. Use or send it as always. From the message box, it starts to repeat when you press Enter, with any changes you made.
-3. After each answer there is a pause of about 5 seconds, and then the same message goes again. A row above the message box shows how far it is, with **Stop repeating** beside it. `/p-stop` does the same.
+3. After each answer there is a pause of about 5 seconds, and then the same message goes again. The line above the message box shows how far it is, with a button to stop it. `/p-stop` does the same.
 
 The number counts every run, the first one too. It stops by itself when:
 
@@ -103,7 +103,8 @@ A command, such as `/compact`, can't repeat, and neither can a project's prompt:
 - **Tags** have a color each. Press one to see its prompts. The bar above them shows which kinds you use most, as the bars on the usage page do for tokens and code.
 - **Pin** prompts to the top. A setting puts the pinned ones above the message box as buttons.
 - **History** keeps up to 10 earlier versions of a prompt's text, fewer when they are very long. Bring one back with a press.
-- **Trash** keeps the last 50 prompts you deleted, for up to 30 days.
+- **Trash** keeps the prompts you deleted for 30 days. Bring back one, or all of them at once.
+- **Reset**, under **Settings**, starts over with the six starter prompts. Yours go to the trash first, so you can bring them back.
 - **Unsaved edits** wait at the top of the list if you open something else halfway, each on a row of its own.
 - **Improve with Claude** suggests a clearer wording. Nothing changes until you take it. It makes one request to a Sonnet model on your own account.
 

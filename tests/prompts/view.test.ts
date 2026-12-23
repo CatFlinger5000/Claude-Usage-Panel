@@ -2,7 +2,7 @@ import { describe, expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { NOW, ROOT, stage } from './stage'
+import { IN_APP, NOW, ROOT, stage } from './stage'
 
 const SURFACES = ['terminal', 'desktop', 'vscode', 'mobile'] as const
 const PANE = {
@@ -58,7 +58,7 @@ const open = async (
   kept: Record<string, unknown> = { library: LIBRARY },
 ) => {
   const so = stage(on, kept)
-  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true })
+  await $.session.start(IN_APP)
   await turnToPrompts($)
   const ui = await $.ui.mount({ ...PANE, surface })
   /** The whole key of a field: its form's number is part of it. */
@@ -312,7 +312,7 @@ for (const surface of SURFACES) {
         `${ROOT}/.claude/prompts/ship.md`,
         '---\ndescription: Ship\n---\nShip {{it}}',
       )
-      await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true })
+      await $.session.start(IN_APP)
       await turnToPrompts($)
       const ui = await $.ui.mount({ ...PANE, surface })
       expect(await ui.find({ text: 'From this project' })).toBeDefined()
@@ -348,7 +348,7 @@ test('a long list has pages', async ($, on) => {
 
 test('the small widget keeps to the figures, whichever page is open', async ($, on) => {
   stage(on, { library: LIBRARY })
-  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true })
+  await $.session.start(IN_APP)
   await turnToPrompts($)
   const props = { ...PANE.props, placement: 'widget' as const }
   const ui = await $.ui.mount({ ...PANE, props, surface: 'desktop' })
@@ -375,7 +375,7 @@ test('pinned prompts can stand above the prompt box', async ($, on) => {
   on('ui.render', ($, e) => $.ui.resolve(e).Text({ children: ['engine'] }) as never)
   const so = stage(on, { library: LIBRARY, prefs: { hasBar: true } })
   so.selection = 'this text'
-  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true })
+  await $.session.start(IN_APP)
   for (const surface of SURFACES) {
     so.box = { text: '', cursor: 0 }
     const ui = await $.ui.mount({ ...BAR, surface })
@@ -397,7 +397,7 @@ const MENU = {
 
 test('the right-click menu saves a selection and uses prompts on it', async ($, on) => {
   const so = stage(on, { library: LIBRARY })
-  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true })
+  await $.session.start(IN_APP)
   const ui = await $.ui.mount({ ...MENU, props: { selection: { text: 'some words' } } })
   expect((await ui.findAll({ type: 'Button' })).map(each => each.text)).toEqual([
     'Save as prompt',

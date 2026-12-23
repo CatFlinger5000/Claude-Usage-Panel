@@ -22,8 +22,11 @@ export type Live = SessionCounts & {
   /** The session these figures are for; empty until the first sync. */
   sessionId: string
   contextTokens?: number
+  /** The window the context is measured against: the one the person had set to compact at, or the model's. */
   contextWindow: number
   contextPercent?: number
+  /** At how many tokens Claude Code compacts; null where that is off, absent where it does not say. */
+  compactsAt?: number | null
   costUsd: number
   limits: Limit[]
   startedAt: number
@@ -224,7 +227,7 @@ export type PromptView =
   | { at: 'history'; name: string; was: PromptDraft | null }
   | { at: 'trash'; isSure: boolean }
   | { at: 'transfer'; form: number; note: string }
-  | { at: 'settings' }
+  | { at: 'settings'; isSure?: boolean }
 
 export type PromptFilter = {
   query: string

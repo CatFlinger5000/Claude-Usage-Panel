@@ -2,7 +2,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
-import { HOME, NOW, ROOT, stage } from './stage'
+import { IN_APP, HOME, NOW, ROOT, stage } from './stage'
 
 const LINE = {
   plugin: 'info-plus',
@@ -43,7 +43,7 @@ const PROMPTS = [
 ]
 
 const begin = async ($: Engine) =>
-  $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true })
+  $.session.start(IN_APP)
 const run = async ($: Engine, command: string, args = '') => {
   const origin = { kind: 'composer' } as const
   const presentation = { isFullscreen: true, columns: 80 }
@@ -445,5 +445,64 @@ test('a prompt that waited for Claude leaves the page the person went on with', 
   // Left as it was, it folds up as ever.
   await sends(async () => undefined)
   expect(await ui.find({ key: 'open-prompts' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the line tells what fits, and is never wider than its place', async ($, on) => {
+  const so = stage(on, { prompts: [one('go-on', 'Go on.', { repeat: 3 })] })
+  so.limits = [
+    { kind: 'five_hour', percentUsed: 34, resetsAt: new Date(NOW + 3 * 3_600_000).toISOString() },
+    { kind: 'seven_day', percentUsed: 62, resetsAt: new Date(NOW + 60 * 3_600_000).toISOString() },
+  ]
+  await begin($)
+  const texts = async (bodyColumns: number) => {
+    const ui = await $.ui.mount({ ...LINE, props: { ...LINE.props, bodyColumns } })
+    const all = (await ui.findAll({ type: 'Text' })).map(each => each.text)
+    const buttons = (await ui.findAll({ type: 'Button' })).map(each => each.key)
+    await ui.unmount()
+    expect(buttons.slice(-2)).toEqual(['open-usage', 'open-prompts'])
+
+    return all
+  }
+  expect((await texts(110)).join()).toMatch(/^Context .*,Session 34% · 3h 0m,Week 62%,\$0\.00/)
+  expect(await texts(50)).toEqual(expect.arrayContaining(['Session 34%', 'Week 62%']))
+  expect((await texts(50)).join()).not.toMatch(/Context|\$/)
+  await run($, 'p-send', 'go-on')
+  await so.clock.advance(100)
+  expect((await texts(130)).join()).toMatch(/↻,go-on,run 1 of 3,.*Session 34%.*Week 62%/)
+  // The fuller limit is the one that stays.
+  const few = (await texts(58)).join()
+  expect(few).toMatch(/go-on,run 1 of 3/)
+  expect(few).not.toMatch(/Session/)
+})
+
+test('the prompts can be reset to the ones to start with, and brought back', async ($, on) => {
+  const so = stage(on, {
+    prompts: [...PROMPTS, one('again', 'Go on.', { repeat: 3 })],
+  })
+  await begin($)
+  const ui = await $.ui.mount(LINE)
+  const names = () =>
+    (so.kept.get('library')?.value as { prompts: { name: string }[] }).prompts.map(each => each.name)
+  await run($, 'p-send', 'again')
+  await so.clock.advance(100)
+  await ui.press({ key: 'open-prompts' })
+  await ui.press({ key: 'settings' })
+  await ui.press({ key: 'reset' })
+  expect(await ui.find({ text: /^3 prompts will go to the trash for 30 days/ })).toBeDefined()
+  await ui.press({ key: 'reset-not' })
+  expect(names()).toEqual(['clean-up', 'explain', 'again'])
+
+  await ui.press({ key: 'reset' })
+  await ui.press({ key: 'reset-sure' })
+  expect(names().length).toBe(6)
+  expect(names()).not.toContain('clean-up')
+  expect(so.toasts.at(-1)).toMatch(/back to the 6 to start with.*30 days\. Nothing repeats any more\.$/)
+  expect(await ui.find({ key: 'repeat-stop' })).toBeUndefined()
+
+  await ui.press({ key: 'trash' })
+  await ui.press({ key: 'restore-all' })
+  expect(names()).toEqual(expect.arrayContaining(['clean-up', 'again', 'plan-first']))
+  expect(await ui.find({ key: 'trash' })).toBeUndefined()
   await ui.unmount()
 })

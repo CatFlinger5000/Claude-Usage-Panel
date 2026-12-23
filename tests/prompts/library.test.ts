@@ -19,7 +19,9 @@ import {
   readPrefs,
   readTags,
   remove,
+  reset,
   restore,
+  restoreAll,
   save,
   search,
   slug,
@@ -326,4 +328,21 @@ test('no two prompts ever share a name', () => {
   expect(gone.prompts[1]?.versions.map(old => old.text)).toEqual(['Two.'])
   // Gone, and its name is free: it is saved anew.
   expect(names(save(library, { name: 'c', text: 'Three.' }, 2, 'c').prompts)).toEqual(['a', 'b', 'c'])
+})
+
+test('a reset loses nothing, however many there are', () => {
+  const some = [{ name: 'start', text: 'Begin.' }]
+  const many = Array.from({ length: 300 }, (_, at): [string, string] => [`p${at}`, `Text ${at}`])
+  const before = from(...many)
+  const after = reset(before, some, 5)
+  expect(names(after.prompts)).toEqual(['start'])
+  expect(after.trash.length).toBe(300)
+  const back = restoreAll(after)
+  expect(back.trash).toEqual([])
+  expect(new Set(names(back.prompts))).toEqual(new Set(['start', ...names(before.prompts)]))
+  // One that comes back the same is not in the trash as well.
+  expect(reset(from(['start', 'Begin.']), some, 5).trash).toEqual([])
+  // One of that name with another text is, and does not take its place on the way back.
+  const own = restoreAll(reset(from(['start', 'My own.']), some, 5))
+  expect(names(own.prompts)).toEqual(['start', 'start-2'])
 })

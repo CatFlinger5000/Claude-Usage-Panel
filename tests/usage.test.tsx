@@ -35,8 +35,11 @@ class Values {
 type Engine = {
   id: string
   cost: number
+  context: { tokens?: number; window: number; percent?: number }
   startedAt: number
   limits: SessionRateLimit[]
+  /** What the person set to compact at, and whether that is on at all. */
+  compact: { size: number; isOn: boolean }
   logged: string[]
   /** Where the session draws. */
   surfaces: ('terminal' | 'desktop' | 'mobile' | 'vscode')[]
@@ -65,8 +68,10 @@ function engine(on: On, { stored, files = {}, now = NOW }: { stored?: Record<str
   const it: Engine = {
     id: 'session-a',
     cost: 0,
+    context: { window: 200_000 },
     startedAt: NOW,
     limits: [],
+    compact: { size: 200_000, isOn: true },
     logged: [],
     opened: 0,
     surfaces: ['terminal'],
@@ -85,9 +90,14 @@ function engine(on: On, { stored, files = {}, now = NOW }: { stored?: Record<str
     return it.failing === `store.set ${e.key}` ? { deny: 'busy' } : { value: it.store.set(e.key, e.value, e.ifVersion) }
   })
   on('session.id', () => ({ value: it.id }))
-  on('session.usage', () => ({
-    value: { startedAt: it.startedAt, context: { window: 200_000 }, rateLimits: it.limits, cost: { usd: it.cost } },
-  }))
+  on('session.usage', (_$, e) => {
+    if (e.breakdown !== undefined && it.failing === 'session.usage breakdown') return { deny: 'busy' }
+    // Of all that comes with a breakdown, what the mod reads.
+    const { size, isOn } = it.compact
+    const breakdown = { rawMaxTokens: size, isAutoCompactEnabled: isOn, autoCompactThreshold: isOn ? size - 33_000 : undefined }
+    const context = { ...it.context, ...(e.breakdown === undefined ? {} : { breakdown }) }
+    return { value: { startedAt: it.startedAt, context, rateLimits: it.limits, cost: { usd: it.cost } } } as any
+  })
   on('fs.read', (_$, e) => {
     const name = Object.keys(files).find(one => e.path.endsWith(one))
     return name === undefined || it.failing === 'fs.read' ? { deny: 'no such file' } : { value: files[name]! }
@@ -1187,4 +1197,53 @@ test('/info opens the pane and says nothing in the chat; without a pane it print
   const { text } = await $.command.run(run(''))
   expect(text).toContain('Tokens: 1500 this session')
   expect(text).toContain('(Info+ 9.9.9)')
+})
+
+test('the context is measured against the size the person has it compacted at', async ($, on) => {
+  const it = engine(on)
+  on('command.run', { command: 'autocompact' }, (_$, e) => {
+    it.compact.size = Number(e.args)
+    return { text: 'set' }
+  })
+  it.context = { tokens: 330_000, window: 1_000_000, percent: 33 }
+  it.compact.size = 400_000
+  it.isShown = true
+  await $.session.start(START)
+  const told = async () => /Context window: (.*)/.exec((await $.command.run(run(''))).text ?? '')?.[1]
+  expect(await told()).toBe('83% (330K of 400K tokens) · compacts at 367K')
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ type: 'Text', text: '330K of 400K tokens' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Compacts at 367K' })).toBeDefined()
+    await ui.unmount()
+  }
+
+  // Picked in the app's own menu, a new size shows at once.
+  const picked = await $.command.run({ ...run('500000'), command: 'autocompact' })
+  expect(picked.text).toBe('set')
+  expect(await told()).toBe('66% (330K of 500K tokens) · compacts at 467K')
+
+  // Set in another way, it shows within seconds.
+  it.compact.size = 1_000_000
+  await it.clock.advance(11_000)
+  expect(await told()).toBe('33% (330K of 1.0M tokens) · compacts at 967K')
+  it.compact.isOn = false
+  await it.clock.advance(11_000)
+  expect(await told()).toBe('33% (330K of 1.0M tokens) · auto-compact is off')
+
+  // An answer that comes with figures of its own is measured the same way.
+  it.compact = { size: 400_000, isOn: true }
+  await it.clock.advance(11_000)
+  await $.session.measure({ context: { tokens: 360_000, window: 1_000_000, percent: 36 }, rateLimits: [], cost: { usd: 0 }, changed: ['context'] })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop', props: { ...BAND.props, bodyColumns: 90 } })
+  expect((await ui.find({ type: 'Text', text: 'Context 90%' }))?.props.color).toBe('warning')
+  await ui.unmount()
+})
+
+test('where Claude Code does not say when it compacts, the model\'s own window is used', async ($, on) => {
+  const it = engine(on)
+  it.context = { tokens: 50_000, window: 200_000, percent: 25 }
+  it.failing = 'session.usage breakdown'
+  await $.session.start(START)
+  expect((await $.command.run(run(''))).text).toMatch(/^Context window: 25% \(50\.0K of 200K tokens\)$/m)
 })

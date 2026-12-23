@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
-import { HOME, ROOT, stage } from './stage'
+import { IN_APP, HOME, ROOT, stage } from './stage'
 
 const OLD = [
   { name: 'clean-up', text: 'Tidy the code.' },
@@ -10,7 +10,7 @@ const OLD = [
 ]
 
 const begin = async ($: Engine) => {
-  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true })
+  await $.session.start(IN_APP)
 }
 const run = async ($: Engine, command: string, args = '') => {
   const origin = { kind: 'composer' } as const
@@ -127,7 +127,8 @@ test('/p-send sends, but files and commands have to go by the box', async ($, on
 
 test('a run with no conversation says that it can not send', async ($, on) => {
   const so = stage(on, { prompts: OLD })
-  await $.session.start({ cwd: ROOT, surface: null, isInteractive: false })
+  so.surfaces = []
+  await $.session.start(IN_APP)
   expect(await run($, 'p-send', 'clean-up')).toMatch(/was not sent.*It reads:\n\nTidy/s)
   await so.clock.advance(100)
   expect(so.sent).toEqual([])

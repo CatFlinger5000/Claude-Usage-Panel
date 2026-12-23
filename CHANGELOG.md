@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.7.2
+
+New:
+
+- **Context window** is measured against the size you have Claude Code compact at, not against the model's whole window: with 400K picked, 330K tokens is 83%, not 33%. It also says at how many tokens Claude Code compacts, and follows as soon as you pick another size.
+- **Reset**, under Prompts → **Settings**, starts over with the six starter prompts. Yours go to the trash first, and the trash can bring them all back at once.
+
+Fixes:
+
+- **Send** works in the desktop app. It said "this run has no conversation", so a prompt only went out from the message box. When Claude Code takes a message only from you, as after you pressed Stop, the prompt is put in the message box for you to press Enter.
+- A prompt that repeats shows in the line itself, not in a row of its own above it, so nothing overlaps or moves when it starts and stops. What does not fit a narrow window is left out, not cut off or drawn over.
+- It shows the moment you press Enter. Before, it waited until Claude had the message.
+- **Use** no longer waits up to 5 seconds when the app is slow to say what is in the message box.
+- A prompt sent while Claude is busy says that it goes as soon as Claude is done.
+- The trash keeps every deleted prompt for its 30 days, not only the last 50.
+
 ## 0.7.1
 
 Fixes for Repeat:

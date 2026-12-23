@@ -131,28 +131,51 @@ const isStill = (sent: string, text: string): boolean => {
 }
 
 /**
- * Told of each message the person sends: a repeating prompt they put in the box
- * starts here. `behind` is the turn that was under way, if one was.
+ * Told of each message the person sends, before Claude Code takes it: a repeating
+ * prompt they put in the box starts here, and shows at once, as the turn can take
+ * seconds to start. `behind` is the turn that was under way, if one was. What it
+ * answers is to be told whether the message went in.
  */
-export async function heard(
+export async function hear(
   $: EngineInterface,
   sent: string,
   behind?: string,
-): Promise<void> {
+): Promise<(isIn: boolean) => Promise<void>> {
   const one = armed
   armed = undefined
-  if (one === undefined) {
-    if ((await getRepeat($))?.isAfterStop) {
-      await setRepeat($, now => now && { ...now, isAfterStop: false })
-    }
+  const id =
+    one !== undefined && isStill(sent, one.text)
+      ? await begin($, { ...one, text: sent }, behind)
+      : undefined
 
-    return
+  return async isIn => {
+    if (!isIn) {
+      // It is in the box still, and can be sent again.
+      armed ??= one
+      if (id !== undefined) {
+        await drop($, id)
+      }
+    } else if (one === undefined) {
+      if ((await getRepeat($))?.isAfterStop) {
+        await setRepeat($, now => now && { ...now, isAfterStop: false })
+      }
+    } else if (id === undefined) {
+      $.ui.toast(`"${one.name}" won't repeat: you sent something else.`)
+    }
   }
-  if (isStill(sent, one.text)) {
-    await begin($, { ...one, text: sent }, behind)
-  } else {
-    $.ui.toast(`"${one.name}" won't repeat: you sent something else.`)
-  }
+}
+
+/** Forgets the repeating prompt that waits in the box, as it never got there. */
+export const disarm = (): void => {
+  armed = undefined
+}
+
+/** Ends whatever repeats, as the prompts are reset. Answers whether something did. */
+export async function forget($: EngineInterface): Promise<boolean> {
+  const now = await getRepeat($)
+  armed = undefined
+
+  return now !== null && (await drop($, now.id))
 }
 
 async function end($: EngineInterface, id: number, why: string): Promise<void> {

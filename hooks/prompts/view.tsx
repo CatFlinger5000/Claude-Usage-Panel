@@ -32,14 +32,16 @@ import {
   pin,
   preview,
   remove,
+  reset,
   restore,
+  restoreAll,
   save,
   search,
   sorted,
   summary,
   tagsOf,
 } from './library'
-import { follow, stopRepeat } from './repeat'
+import { follow, forget, stopRepeat } from './repeat'
 import { STARTERS } from './starters'
 import {
   NO_FILTER,
@@ -151,7 +153,7 @@ export async function drawPrompts($: EngineInterface, e: Site): Promise<Drawn> {
     case 'transfer':
       return { rows: await drawTransfer($, e, now) }
     case 'settings':
-      return { rows: await drawSettings($, e) }
+      return { rows: await drawSettings($, e, now) }
     default:
       return drawList($, e)
   }
@@ -486,6 +488,17 @@ async function addStarters($: EngineInterface, some: typeof STARTERS): Promise<v
   }
 }
 
+async function resetAll($: EngineInterface): Promise<void> {
+  if (!(await attempt($, (from, now) => reset(from, STARTERS, now)))) {
+    return
+  }
+  const isEnded = await forget($)
+  await setFilter($, now => ({ ...NO_FILTER, form: now.form + 1 }))
+  await show($, { at: 'list' })
+  await syncCommands($)
+  $.ui.toast(`Your prompts are back to the ${STARTERS.length} to start with. The old ones are in the trash for ${TRASH_DAYS} days.${isEnded ? ' Nothing repeats any more.' : ''}`)
+}
+
 async function openTransfer($: EngineInterface): Promise<void> {
   await show($, { at: 'transfer', form: formNumber(), note: '' })
 }
@@ -800,7 +813,27 @@ async function drawTrash($: EngineInterface, e: Site, at: ViewAt<'trash'>): Prom
           ),
         })),
       ),
-    trash.length > 0 && !at.isSure && buttons('empty-it', quiet('empty', 'Empty the trash', () => show($, { at: 'trash', isSure: true })), 'left'),
+    trash.length > 0 &&
+      !at.isSure &&
+      buttons(
+        'empty-it',
+        [
+          trash.length > 1 && (
+            <Button
+              key="restore-all"
+              label={`Restore all ${trash.length}`}
+              onPress={async () => {
+                await attempt($, from => restoreAll(from))
+                await show($, { at: 'list' })
+                await syncCommands($)
+              }}
+            />
+          ),
+          quiet('empty', 'Empty the trash', () => show($, { at: 'trash', isSure: true })),
+        ],
+        // Only a plain button has its words start further in than the text above it.
+        trash.length > 1 ? undefined : 'left',
+      ),
     trash.length > 0 &&
       at.isSure &&
       buttons('empty-it', [
@@ -886,9 +919,10 @@ async function drawTransfer($: EngineInterface, e: Site, at: ViewAt<'transfer'>)
   ]
 }
 
-async function drawSettings($: EngineInterface, e: Site): Promise<RenderChildren> {
-  const { Box, Button, Select, Text, caption, titled, group, back, apart, near, isWide, isTerminal } = shapes($, e)
+async function drawSettings($: EngineInterface, e: Site, at: ViewAt<'settings'>): Promise<RenderChildren> {
+  const { Box, Button, Select, Text, caption, quiet, buttons, titled, group, back, apart, near, isWide, isTerminal } = shapes($, e)
   const now = await getPrefs($)
+  const { prompts } = await getLibrary($)
   // A setting: its name, a line about it, and what sets it at the right.
   const setting = (key: string, name: string, about: string, control: RenderElement, isBelow = false) => (
     <Box flexDirection={isBelow ? 'column' : 'row'} alignItems={isBelow ? undefined : 'center'} justifyContent={isBelow ? undefined : 'space-between'} columnGap={2} rowGap={near} key={`set-${key}`}>
@@ -930,6 +964,15 @@ async function drawSettings($: EngineInterface, e: Site): Promise<RenderChildren
         ),
         setting('bar', 'Pinned prompts in sight', 'As buttons above the message box', either('bar', now.hasBar, () => savePrefs($, { hasBar: !now.hasBar }))),
         setting('inline', 'Prompts inside a message', 'Type ;;name and the prompt takes its place', either('inline', now.hasInline, () => savePrefs($, { hasInline: !now.hasInline }))),
+        at.isSure
+          ? setting(
+              'reset',
+              'Start over with your prompts?',
+              `${count(prompts.length, 'prompt')} will go to the trash for ${TRASH_DAYS} days`,
+              buttons('reset-or-not', [quiet('reset-not', 'Keep them', () => show($, { at: 'settings' })), <Button key="reset-sure" label="Reset prompts" onPress={() => resetAll($)} />]),
+              !isWide,
+            )
+          : setting('reset', 'Reset prompts', `Back to the ${STARTERS.length} to start with. Yours go to the trash`, <Button key="reset" label="Reset" onPress={() => show($, { at: 'settings', isSure: true })} />),
       ],
       apart,
     ),
@@ -937,30 +980,44 @@ async function drawSettings($: EngineInterface, e: Site): Promise<RenderChildren
   ]
 }
 
-/**
- * The prompt that is repeating, how far it is, and the way to stop it. `isInside` is for a
- * page that has this as its first row, and room of its own at the sides.
- */
-export async function drawRepeat($: EngineInterface, e: RenderInput<'AbovePrompt'>, isInside = false): Promise<RenderElement | undefined> {
+/** A name cut to the room there is for it. */
+export const shorten = (name: string, most: number): string => (name.length > most ? `${name.slice(0, Math.max(0, most - 1))}…` : name)
+
+export type Running = { name: string; run: string; short: string; isHeld: boolean; next: string; stop: () => Promise<void> }
+
+/** The prompt that is repeating, how far it is, and what stops it. */
+export async function running($: EngineInterface): Promise<Running | undefined> {
   const now = await getRepeat($)
-  if (now === null) {
-    return undefined
-  }
+
+  return now === null
+    ? undefined
+    : {
+        name: now.name,
+        run: now.most === ENDLESS ? `run ${now.runs}` : `run ${now.runs} of ${now.most}`,
+        short: now.isHeld ? 'waits' : now.most === ENDLESS ? `run ${now.runs}` : `${now.runs}/${now.most}`,
+        isHeld: now.isHeld === true,
+        next: now.isHeld ? 'waits for your message' : now.isResting && now.doubt === undefined ? 'the next one goes soon' : '',
+        stop: async () => $.ui.toast(await stopRepeat($)),
+      }
+}
+
+/** That on a row of its own: on an open page, and where there is no line for it. */
+export function drawRepeat($: EngineInterface, e: RenderInput<'AbovePrompt'>, { name, run, next, stop }: Running): RenderElement {
   const { Box, Text, Button } = $.ui.resolve(e)
-  const isDesktop = e.surface === 'desktop'
-  const run = now.most === ENDLESS ? `run ${now.runs}` : `run ${now.runs} of ${now.most}`
-  const next = now.isHeld ? 'waits for your message' : now.isResting && now.doubt === undefined && 'the next one goes soon'
+  const far = [run, next].filter(Boolean).join(' · ')
+  // Next to the words around it and the button.
+  const room = e.props.bodyColumns - far.length - 36
 
   return (
-    <Box flexDirection="row" alignItems="center" columnGap={1} paddingX={isDesktop && !isInside ? 1 : 0} width="100%" key="repeat">
+    <Box flexDirection="row" alignItems="center" columnGap={1} width="100%" key="repeat">
       <Text color="suggestion">↻</Text>
       <Box flexGrow={1} flexShrink={1} width={10} key="about">
         <Text size="caption" dimColor wrap="truncate" tabular>
-          {[`Repeating ${now.name}`, run, next].filter(Boolean).join(' · ')}
+          {room < 6 ? `Repeating · ${far}` : `Repeating ${shorten(name, room)} · ${far}`}
         </Text>
       </Box>
       <Box flexShrink={0} key="stop">
-        <Button key="repeat-stop" label="Stop repeating" onPress={async () => $.ui.toast(await stopRepeat($))} />
+        <Button key="repeat-stop" label="Stop repeating" onPress={stop} />
       </Box>
     </Box>
   )
@@ -978,11 +1035,12 @@ export async function drawPinned($: EngineInterface, e: RenderInput<'AbovePrompt
     return undefined
   }
   const { Box, Button } = $.ui.resolve(e)
+  const longest = Math.max(12, Math.floor(e.props.bodyColumns * 0.7))
 
   return (
-    <Box flexDirection="row" columnGap={1} rowGap={e.surface === 'terminal' ? 0 : 0.5} flexWrap="wrap" paddingX={e.surface === 'desktop' ? 1 : 0} key="pinned">
+    <Box flexDirection="row" columnGap={1} rowGap={e.surface === 'terminal' ? 0 : 1} flexWrap="wrap" paddingX={e.surface === 'desktop' ? 1 : 0} key="pinned">
       {pinned.slice(0, PINNED).map(one => (
-        <Button key={`bar:${one.name}`} label={one.name} dimColor onPress={() => press($, 'own', one.name, { how: 'insert', isAsking: true })} />
+        <Button key={`bar:${one.name}`} label={shorten(one.name, longest)} dimColor onPress={() => press($, 'own', one.name, { how: 'insert', isAsking: true })} />
       ))}
       {e.surface !== 'desktop' && <Button key="bar-more" label="Prompts…" dimColor onPress={() => openPrompts($)} />}
     </Box>
