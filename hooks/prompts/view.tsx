@@ -24,6 +24,7 @@ import { openWith } from './commands'
 import { toBackup } from './files'
 import { bringIn, load, reason, savePrefs, syncCommands, takeOut } from './keep'
 import {
+  ENDLESS,
   TRASH_DAYS,
   ago,
   count,
@@ -38,6 +39,7 @@ import {
   summary,
   tagsOf,
 } from './library'
+import { stopRepeat } from './repeat'
 import { STARTERS } from './starters'
 import {
   NO_FILTER,
@@ -48,6 +50,7 @@ import {
   getParked,
   getPrefs,
   getProject,
+  getRepeat,
   getView,
   park,
   setAnswers,
@@ -69,6 +72,8 @@ const TRASH_ROWS = 50
 /** How much of a prompt its form shows. */
 const FORM_LINES = 6
 const PINNED = 6
+/** How often a prompt can be sent by itself, as the editor offers it. */
+const REPEATS = ['3', '5', '10', '25', '50']
 
 // Presses under way: sending waits until Claude is done with what it is doing.
 const pressed = new Set<string>()
@@ -331,6 +336,7 @@ async function drawList($: EngineInterface, e: Site): Promise<Drawn> {
     if (sort === 'recent') return one.lastUsedAt > 0 ? ago(one.lastUsedAt, now) : 'not used yet'
     return one.uses > 0 ? count(one.uses, 'use') : ''
   }
+  const notesOf = (one: SavedPrompt) => [one.repeat !== undefined && `↻ ${one.repeat === ENDLESS ? 'always' : `${one.repeat} times`}`, noteOf(one)].filter(Boolean).join(' · ')
   const uses = prompts.reduce((sum, one) => sum + one.uses, 0)
 
   // Which kinds of prompts are used most, as the bar over a table on the usage page; how many
@@ -424,7 +430,7 @@ async function drawList($: EngineInterface, e: Site): Promise<Drawn> {
             name: one.name,
             about: summary(one),
             mark: { sign: one.isPinned ? '★' : '●', color: colorOf(one) },
-            note: noteOf(one),
+            note: notesOf(one),
             isPlain: true,
             acts: [
               <Button key={`use:${one.name}`} label="Use" onPress={() => press($, 'own', one.name, { how: 'insert', isAsking: true })} />,
@@ -479,7 +485,7 @@ async function openTransfer($: EngineInterface): Promise<void> {
 }
 
 async function drawEditor($: EngineInterface, e: Site, form: ViewAt<'edit'>): Promise<RenderChildren> {
-  const { Box, Button, Input, Text, heading, caption, quiet, buttons, group, halves, field, isWide, loose } = shapes($, e)
+  const { Box, Button, Input, Select, Text, heading, caption, quiet, buttons, group, halves, field, isWide, loose, near } = shapes($, e)
   const { prompts } = await getLibrary($)
   const last = await getLastSent($)
   const one = prompts.find(own => own.name === form.name)
@@ -492,6 +498,13 @@ async function drawEditor($: EngineInterface, e: Site, form: ViewAt<'edit'>): Pr
   }
 
   const text = form.initial
+  const repeat = text.repeat ?? ''
+  const pickRepeat = async (picked: string) => {
+    await setDraft($, now => ({ ...now, repeat: picked }))
+    await setView($, now => (now.at === 'edit' && now.form === form.form ? { ...now, initial: { ...now.initial, repeat: picked } } : now))
+  }
+  // One that came from a file may be sent some other number of times.
+  const often = [...new Set([...REPEATS, ...(repeat === '' || repeat === String(ENDLESS) ? [] : [repeat])])].sort((a, b) => Number(a) - Number(b))
   // Each way to write a blank, and what it does.
   const ways = [
     ['{{file}}', 'you fill it in'],
@@ -544,6 +557,18 @@ async function drawEditor($: EngineInterface, e: Site, form: ViewAt<'edit'>): Pr
         field('Tags (optional)', label => (
           <Input key={`tags:${form.form}`} label={label && 'Tags'} placeholder="review, tests" value={text.tags} submitLabel="save" onInput={type('tags')} onSubmit={submit('tags')} />
         )),
+        group('repeat', [
+          field('Repeat, each time Claude finishes', label => (
+            <Select
+              key={`repeat:${form.form}`}
+              label={label && 'Repeat'}
+              value={repeat}
+              options={[{ value: '', label: 'off' }, ...often.map(value => ({ value, label: `${value} times` })), { value: String(ENDLESS), label: 'until I stop it' }]}
+              onSelect={picked => void pickRepeat(picked)}
+            />
+          )),
+          repeat !== '' && caption('Claude gets this prompt again after each answer. Every run counts toward your usage.'),
+        ], near),
         group('blanks', [
           caption('Blanks you can put in the prompt'),
           ...ways.map(([way, does]) => (
@@ -903,6 +928,31 @@ async function drawSettings($: EngineInterface, e: Site): Promise<RenderChildren
     ),
     caption("Your prompts stay on this computer, as plain text in Claude Code's own folder."),
   ]
+}
+
+/** The prompt that is repeating, how far it is, and the way to stop it. */
+export async function drawRepeat($: EngineInterface, e: RenderInput<'AbovePrompt'>): Promise<RenderElement | undefined> {
+  const now = await getRepeat($)
+  if (now === null) {
+    return undefined
+  }
+  const { Box, Text, Button } = $.ui.resolve(e)
+  const isDesktop = e.surface === 'desktop'
+  const run = now.most === ENDLESS ? `run ${now.runs}` : `run ${now.runs} of ${now.most}`
+
+  return (
+    <Box flexDirection="row" alignItems="center" columnGap={1} paddingX={isDesktop ? 1 : 0} width="100%" key="repeat">
+      <Text color="suggestion">↻</Text>
+      <Box flexGrow={1} flexShrink={1} width={10} key="about">
+        <Text size="caption" dimColor wrap="truncate" tabular>
+          {[`Repeating ${now.name}`, run, now.isResting && 'the next one goes soon'].filter(Boolean).join(' · ')}
+        </Text>
+      </Box>
+      <Box flexShrink={0} key="stop">
+        <Button key="repeat-stop" label="Stop repeating" onPress={async () => $.ui.toast(await stopRepeat($))} />
+      </Box>
+    </Box>
+  )
 }
 
 /** The pinned prompts as a row of buttons, where that is turned on and there are any. */

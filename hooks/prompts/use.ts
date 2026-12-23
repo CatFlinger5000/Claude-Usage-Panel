@@ -17,6 +17,7 @@ import {
 import { lastFolder, localDate, localTime } from './files'
 import { change, reason } from './keep'
 import { count, markUsed } from './library'
+import { arm, begin, drop, howOften, isCommand, whileSending } from './repeat'
 import {
   getAnswers,
   getFilter,
@@ -229,15 +230,27 @@ async function sendText(
       try {
         const sent = await $.prompt.submit({ text, asUser: true })
         if (sent.drop !== undefined) {
+          await drop($, name)
           $.ui.toast(notSent(name, sent.drop))
         }
       } catch (error) {
+        await drop($, name)
         $.ui.toast(notSent(name, reason(error)))
       }
     })
 
     return { isDone: true, text: `Sending "${name}"…` }
   }
+}
+
+/** Has a prompt in the box repeat from when the person sends it, and says so. */
+const armed = (name: string, text: string, most: number): string => {
+  if (isCommand(text)) {
+    return " It won't repeat: only you can send a command."
+  }
+  arm({ name, text, most })
+
+  return ` Once you send it, it goes again each time Claude finishes, ${howOften(most)}.`
 }
 
 async function deliver(
@@ -249,16 +262,28 @@ async function deliver(
   draft: string | undefined,
 ): Promise<Outcome> {
   const { name } = target.prompt
+  const isOwn = target.source === 'own'
+  // A project's prompt never goes to Claude by itself, so it never goes again either.
+  const most = isOwn ? (target.prompt.repeat ?? 0) : 0
   let outcome: Outcome
-  if (how === 'insert' || target.source === 'project') {
+  if (how === 'insert' || !isOwn || needsBox(text)) {
     outcome = await putInBox($, name, text, cursor, draft)
-  } else if (needsBox(text)) {
-    outcome = await putInBox($, name, text, cursor, draft)
-    if (outcome.isDone) {
+    if (outcome.isDone && how === 'send' && isOwn) {
       outcome.text += ' Press Enter to send it: files and commands only work from there.'
     }
-  } else {
+    if (outcome.isDone && most !== 0) {
+      outcome.text += armed(name, text, most)
+    }
+  } else if (most === 0) {
     outcome = await sendText($, name, text)
+  } else {
+    await begin($, { name, text, most })
+    outcome = await whileSending(() => sendText($, name, text))
+    if (outcome.isDone) {
+      outcome.text += ` It goes again each time Claude finishes, ${howOften(most)}.`
+    } else {
+      await drop($, name)
+    }
   }
   if (outcome.isDone) {
     await foldPrompts($)

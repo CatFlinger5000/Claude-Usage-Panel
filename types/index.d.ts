@@ -100,6 +100,11 @@ export type SavedPrompt = {
   uses: number
   /** 0 when it has never been used. */
   lastUsedAt: number
+  /**
+   * How many times it is sent in all, again each time Claude finishes; -1 is until the
+   * person stops it. Absent where it is sent once, as most are.
+   */
+  repeat?: number
   /** Earlier texts, newest first. */
   versions: PromptVersion[]
 }
@@ -148,6 +153,22 @@ export type PromptDraft = {
   description: string
   tags: string
   text: string
+  /** The `repeat` picked in the editor; empty or absent for none. */
+  repeat?: string
+}
+
+/** The prompt that is being sent again each time Claude finishes. */
+export type Repeat = {
+  name: string
+  /** The message as it was first sent. */
+  text: string
+  /** How many times it has been sent. */
+  runs: number
+  /** How many times it is to be sent; -1 for until the person stops it. */
+  most: number
+  /** Whether Claude is done and the next run waits for its time. */
+  isResting: boolean
+  restsUntil: number
 }
 
 /** An edit that something else took the place of before it was saved. */
@@ -223,6 +244,7 @@ declare module 'claude-code' {
       promptParked: Shaped<ParkedDraft | null>
       promptAnswers: Shaped<Record<string, string>>
       lastSent: string
+      promptRepeat: Shaped<Repeat | null>
     }
   }
 }

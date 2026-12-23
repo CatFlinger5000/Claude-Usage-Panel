@@ -20,6 +20,10 @@ const MAX_TRASH = 50
 export const TRASH_DAYS = 30
 const DAY = 86_400_000
 
+/** The `repeat` of a prompt that is sent again until the person stops it. */
+export const ENDLESS = -1
+const MAX_RUNS = 100
+
 export const EMPTY: PromptLibrary = { schema: 1, prompts: [], trash: [] }
 
 export const DEFAULT_PREFS: PromptPrefs = {
@@ -65,6 +69,22 @@ const str = (one: unknown): string => (typeof one === 'string' ? one : '')
 const num = (one: unknown): number =>
   typeof one === 'number' && Number.isFinite(one) && one > 0 ? one : 0
 
+/** How often a prompt is sent, from a setting of any origin; 0 where it is sent once. */
+export const readRepeat = (one: unknown): number => {
+  const times = one === 'always' ? ENDLESS : Number(one)
+  if (times === ENDLESS) {
+    return ENDLESS
+  }
+
+  return times >= 2 ? Math.min(MAX_RUNS, Math.floor(times)) : 0
+}
+
+const withRepeat = (one: SavedPrompt, times: number): SavedPrompt => {
+  const { repeat: _, ...once } = one
+
+  return times === 0 ? once : { ...once, repeat: times }
+}
+
 const trimVersions = (versions: readonly PromptVersion[]): PromptVersion[] => {
   let room = MAX_VERSION_TEXT
 
@@ -92,8 +112,7 @@ export const readPrompt = (one: unknown, now: number): SavedPrompt | undefined =
     ? one['tags'].filter(tag => typeof tag === 'string').join(',')
     : str(one['tags'])
   const versions = Array.isArray(one['versions']) ? one['versions'] : []
-
-  return {
+  const prompt: SavedPrompt = {
     name: name || 'prompt',
     text,
     description: oneLine(description).slice(0, MAX_DESCRIPTION),
@@ -111,6 +130,8 @@ export const readPrompt = (one: unknown, now: number): SavedPrompt | undefined =
       ),
     ),
   }
+
+  return withRepeat(prompt, readRepeat(one['repeat']))
 }
 
 /** Every prompt a list holds; two that share a name get one each. */
@@ -296,6 +317,7 @@ export type NewPrompt = {
   description?: string
   tags?: string[]
   isPinned?: boolean
+  repeat?: number
 }
 
 /** What stops a prompt from being saved, in words for the person; '' if nothing. */
@@ -366,11 +388,14 @@ export const save = (
       versions: [],
     }
 
-    return { ...library, prompts: [...library.prompts, prompt] }
+    return {
+      ...library,
+      prompts: [...library.prompts, withRepeat(prompt, given.repeat ?? 0)],
+    }
   }
 
   return replace(library, target, one => ({
-    ...withText(one, text, now),
+    ...withRepeat(withText(one, text, now), given.repeat ?? one.repeat ?? 0),
     name,
     description:
       given.description === undefined

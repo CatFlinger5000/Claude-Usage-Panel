@@ -14,6 +14,7 @@ import type {
   PromptLibrary,
   PromptPrefs,
   PromptView,
+  Repeat,
 } from '../../types'
 import { DEFAULT_PREFS, EMPTY } from './library'
 
@@ -58,6 +59,9 @@ const parked = atom({ plugin: 'info-plus', key: 'promptParked' } as const, null,
   shape: 'parked-1',
 })
 const lastSent = atom({ plugin: 'info-plus', key: 'lastSent' } as const, '')
+const repeating = atom({ plugin: 'info-plus', key: 'promptRepeat' } as const, null, {
+  shape: 'repeat-1',
+})
 
 // A drawing that calls a `get` is drawn again when that value is next set.
 
@@ -142,7 +146,8 @@ export const isSameDraft = (a: PromptDraft, b: PromptDraft): boolean =>
   a.name === b.name &&
   a.description === b.description &&
   a.tags === b.tags &&
-  a.text === b.text
+  a.text === b.text &&
+  (a.repeat ?? '') === (b.repeat ?? '')
 
 /**
  * Puts an unsaved edit aside, for the list to offer again. Called before
@@ -179,4 +184,15 @@ export async function setLastSent(
   change: (now: string) => string,
 ): Promise<void> {
   await update($, lastSent, change)
+}
+
+export async function getRepeat($: EngineInterface): Promise<Repeat | null> {
+  return read($, repeating)
+}
+
+export async function setRepeat(
+  $: EngineInterface,
+  change: (now: Repeat | null) => Repeat | null,
+): Promise<void> {
+  await update($, repeating, change)
 }

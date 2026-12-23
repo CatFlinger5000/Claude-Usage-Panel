@@ -3,7 +3,7 @@ import type { EngineInterface } from 'claude-code'
 
 import type { PromptDraft, PromptLibrary, PromptView, SavedPrompt } from '../../types'
 import { change, load, reason, syncCommands } from './keep'
-import { freeName, goBack, problemWith, readTags, save, slug } from './library'
+import { freeName, goBack, problemWith, readRepeat, readTags, save, slug } from './library'
 import {
   NO_DRAFT,
   getDraft,
@@ -75,6 +75,7 @@ export const draftOf = (one: SavedPrompt): PromptDraft => ({
   description: one.description,
   tags: one.tags.join(', '),
   text: one.text,
+  repeat: String(one.repeat ?? ''),
 })
 
 /**
@@ -219,6 +220,7 @@ export async function saveEditor($: EngineInterface, isSure: boolean): Promise<v
         text: typed.text,
         description: typed.description,
         tags: readTags(typed.tags),
+        repeat: readRepeat(typed.repeat),
       },
       now,
       form.name ?? undefined,

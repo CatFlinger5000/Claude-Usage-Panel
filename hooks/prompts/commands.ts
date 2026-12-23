@@ -28,6 +28,7 @@ import {
   setFilter,
   setView,
 } from './state'
+import { stopRepeat } from './repeat'
 import type { Target } from './use'
 import { fillAuto, focusOn, openPrompts, start, targetNamed, targets } from './use'
 
@@ -49,6 +50,11 @@ export const COMMANDS: readonly CommandSpec[] = [
     name: 'p-send',
     description: 'Send a saved prompt right away',
     argumentHint: '<name> [text]',
+  },
+  {
+    name: 'p-stop',
+    description: 'Stop the prompt that is repeating',
+    immediate: true,
   },
   {
     name: 'p-save',
@@ -226,6 +232,8 @@ export async function runCommand(
       return runUse($, args, 'insert')
     case 'p-send':
       return runUse($, args, 'send')
+    case 'p-stop':
+      return say(await stopRepeat($))
     case 'p-save':
       return runSave($, args)
     case 'p-del':

@@ -27,6 +27,7 @@ test('the saved prompts are there, each with a command', async ($, on) => {
     'prompts',
     'p',
     'p-send',
+    'p-stop',
     'p-save',
     'p-del',
     'p-export',

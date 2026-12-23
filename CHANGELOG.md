@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.0
+
+- **Repeat**: any saved prompt can be sent again each time Claude finishes, 3 to 50 times or until you stop it. Set it under **Edit**. A row above the message box shows how far it is, with a button to stop it, and `/p-stop` does the same. It stops by itself when you interrupt Claude, when an answer fails, and when a plan limit is 95% used.
+- The README says that installing on a computer needs Git, and the setup message checks for it.
+
 ## 0.6.1.2
 
 - The README has a way to install Info+, update it and move over from an older version with the desktop app alone: one message to paste in a Local chat. It also has first steps, and says how the copy on your account and the copy on each computer are updated. The mod itself is the same as in 0.6.1.

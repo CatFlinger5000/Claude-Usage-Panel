@@ -231,7 +231,14 @@ export async function addCommands(
 }
 
 /** Names taken by the mod's own commands, which no prompt can have as `/p-…`. */
-export const RESERVED: readonly string[] = ['send', 'save', 'del', 'export', 'import']
+export const RESERVED: readonly string[] = [
+  'send',
+  'stop',
+  'save',
+  'del',
+  'export',
+  'import',
+]
 
 async function syncOnce(
   $: EngineInterface,

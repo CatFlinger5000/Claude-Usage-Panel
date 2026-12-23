@@ -2,7 +2,7 @@
 // file for a whole library. No `$` in here.
 import type { PromptLibrary, SavedPrompt } from '../../types'
 
-import { readPrompt, readPrompts, slug } from './library'
+import { ENDLESS, readPrompt, readPrompts, slug } from './library'
 
 const quote = (text: string): string => JSON.stringify(text)
 
@@ -13,6 +13,9 @@ export const toMarkdown = (one: SavedPrompt): string =>
     `name: ${one.name}`,
     ...(one.description === '' ? [] : [`description: ${quote(one.description)}`]),
     ...(one.tags.length === 0 ? [] : [`tags: [${one.tags.join(', ')}]`]),
+    ...(one.repeat === undefined
+      ? []
+      : [`repeat: ${one.repeat === ENDLESS ? 'always' : one.repeat}`]),
     '---',
     '',
     one.text,
@@ -86,6 +89,7 @@ export const fromMarkdown = (
       text: body,
       description: settings['description'] ?? '',
       tags: (settings['tags'] ?? '').replace(/[[\]"']/g, ''),
+      repeat: settings['repeat'],
     },
     now,
   )

@@ -29,6 +29,27 @@ describe('Markdown', () => {
   test('a prompt written out reads back the same', () => {
     const [one] = library.prompts
     expect(fromMarkdown('b.md', toMarkdown(one!), 5)).toEqual(one!)
+    expect(one).not.toHaveProperty('repeat')
+  })
+
+  test('how often it repeats goes along, and nonsense there is no repeat', () => {
+    for (const [repeat, says] of [
+      [10, 'repeat: 10'],
+      [-1, 'repeat: always'],
+    ] as const) {
+      const [one] = save(library, { name: 'a', text: 'Go on', repeat }, 5).prompts
+      const file = toMarkdown(one!)
+      expect(file).toContain(says)
+      expect(fromMarkdown('a.md', file, 5)?.repeat).toBe(repeat)
+      const backup = toBackup({ ...EMPTY, prompts: [one!] }, 5)
+      expect(fromBackup(backup, 5)[0]?.repeat).toBe(repeat)
+    }
+    for (const typed of ['yes', '0', '1', '-3', '']) {
+      expect(fromMarkdown('a.md', `---\nrepeat: ${typed}\n---\nGo`, 5)).not.toHaveProperty(
+        'repeat',
+      )
+    }
+    expect(fromMarkdown('a.md', '---\nrepeat: 9999\n---\nGo', 5)?.repeat).toBe(100)
   })
 
   test('without settings the file name is the name', () => {

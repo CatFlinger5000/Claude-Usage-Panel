@@ -1,14 +1,15 @@
 import { atom, read, update } from 'claude-code'
-import type { BuiltinToolResults, EngineInterface, PromptOrigin, Register, RenderChildren, SessionUsage, TurnUsage } from 'claude-code'
+import type { BuiltinToolResults, EngineInterface, PromptOrigin, Register, RenderChildren, RenderElement, RenderInput, SessionUsage, TurnUsage } from 'claude-code'
 
 import type { Code, Credits, Lifetime, Limit, Lines, Live, Look, Looks, Page, SessionCounts, Shown, Tokens, View } from '../types'
 import { PANE, TITLE, barStyle, getPlace, hasLine, header, isPaneShown, look, openPage, sawLine, setPlace, shares } from './place'
 import type { Site } from './place'
 import { COMMANDS, runCommand, say, swapInline } from './prompts/commands'
 import { addCommands, bringPrompts, isOwnCommand, loadProject, reason, refresh } from './prompts/keep'
+import { heard, sendDue, startClean, turnBegan, turnEnded } from './prompts/repeat'
 import { getPrefs, setLastSent } from './prompts/state'
 import { setInteractive } from './prompts/use'
-import { backToList, drawMenu, drawPinned, drawPrompts } from './prompts/view'
+import { backToList, drawMenu, drawPinned, drawPrompts, drawRepeat } from './prompts/view'
 import { savedAs } from './saved'
 
 // Keys in $.store, which every session shares.
@@ -373,6 +374,15 @@ const isUsedUp = (limits: Limit[], now: number) =>
       !(l.resetsAt && new Date(l.resetsAt).getTime() <= now),
   )
 
+// A prompt that repeats stops short of a limit, so that it never runs on into credits.
+const REPEAT_LIMIT = 95
+const LIMIT_NAMES: Record<string, string> = { five_hour: 'session limit', seven_day: 'weekly limit', spend_limit: 'monthly spend limit' }
+async function nearLimit($: EngineInterface): Promise<string | undefined> {
+  const now = await $.clock.now()
+  const near = toLimits((await $.session.usage()).rateLimits).find(l => l.percentUsed >= REPEAT_LIMIT && !(l.resetsAt && new Date(l.resetsAt).getTime() <= now))
+  return near && `your ${LIMIT_NAMES[near.kind] ?? 'plan limit'} is ${Math.floor(near.percentUsed)}% used`
+}
+
 const creditsLeft = (c: Credits) => Math.max(0, c.balanceUsd - c.spentUsd)
 
 // "12.78", "$12.78" or "$1,234.50"; undefined for anything else, "12,78" included,
@@ -722,6 +732,18 @@ async function draw($: EngineInterface, e: Site) {
     <Box flexDirection="column" paddingX={1} paddingY={isLine ? 0.5 : 0} rowGap={apart}>
       {header($, e, 'prompts', page => (page === 'prompts' ? backToList($) : turn($, isLine, page)), { right })}
       {rows}
+    </Box>
+  )
+}
+
+// What is there of these, one under the other.
+function stacked($: EngineInterface, e: RenderInput<'AbovePrompt'>, rows: (RenderElement | undefined)[]): RenderElement | undefined {
+  const there = rows.filter(row => row !== undefined)
+  if (there.length < 2) return there[0]
+  const { Box } = $.ui.resolve(e)
+  return (
+    <Box flexDirection="column" rowGap={e.surface === 'terminal' ? 0 : 0.5} width="100%">
+      {there}
     </Box>
   )
 }
@@ -1259,6 +1281,7 @@ export const register: Register = on => {
     )
     await quietly($, () => openSession($))
     setInteractive(e.isInteractive)
+    await quietly($, () => startClean($))
     await quietly($, async () => {
       await addCommands($, COMMANDS)
       await loadProject($)
@@ -1270,7 +1293,12 @@ export const register: Register = on => {
     })
     versionText = await version($)
     let ticks = 0
-    await quietly($, async () => $.clock.every(1000, () => void quietly($, () => tick($, ++ticks % 60 === 0))))
+    await quietly($, async () =>
+      $.clock.every(1000, () => {
+        void quietly($, () => tick($, ++ticks % 60 === 0))
+        void quietly($, () => sendDue($, () => nearLimit($)))
+      }),
+    )
 
     return result
   })
@@ -1286,7 +1314,8 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.surface === 'desktop') {
       sawLine(e.requestId)
-      return e.props.hasSurvey || e.props.isCollapsed ? next(e) : draw($, e)
+      if (e.props.hasSurvey || e.props.isCollapsed) return next(e)
+      return stacked($, e, [await drawRepeat($, e), await draw($, e)]) ?? next(e)
     }
     const isDocking = e.viewport?.isFullscreen
     if (!isOffered && (e.surface === 'terminal' ? isDocking === true : isDocking !== false)) {
@@ -1294,7 +1323,7 @@ export const register: Register = on => {
       void quietly($, () => $.ui.open({ id: PANE, title: TITLE }))
     }
 
-    return (e.props.hasSurvey ? undefined : await drawPinned($, e)) ?? next(e)
+    return (e.props.hasSurvey ? undefined : stacked($, e, [await drawRepeat($, e), await drawPinned($, e)])) ?? next(e)
   })
   on('ui.render', { component: 'ContextMenu' }, async ($, e, next) => (await drawMenu($, e)) ?? next(e))
 
@@ -1395,7 +1424,10 @@ export const register: Register = on => {
     const result = await next(text === e.text ? e : { ...e, text })
     if (result.drop !== undefined || e.isMeta) return result
     // What /p-save saves when it is given no prompt.
-    if (isTyped) await quietly($, () => setLastSent($, () => text))
+    if (isTyped) {
+      await quietly($, () => setLastSent($, () => text))
+      await quietly($, () => heard($, text))
+    }
     if (!NOT_THE_PERSON.has(e.origin.kind)) {
       await quietly($, async () => {
         await sync($)
@@ -1453,8 +1485,16 @@ export const register: Register = on => {
     return result
   })
 
+  on('turn.start', async ($, e, next) => {
+    const result = await next(e)
+    if (!e.agentId) await quietly($, () => turnBegan($))
+
+    return result
+  })
+
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
+    if (!e.agentId) await quietly($, () => turnEnded($, e.reason))
     const u = e.usage
     if (u) {
       const used = tokensOf(u)

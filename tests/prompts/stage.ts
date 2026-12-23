@@ -2,7 +2,7 @@
 // a disk, a clipboard and a store, all in memory, and a note of what was done.
 import { mock } from 'claude-code/testing'
 import type { MockClock } from 'claude-code/testing'
-import type { On } from 'claude-code'
+import type { AgentInfo, On, SessionRateLimit } from 'claude-code'
 
 export const NOW = new Date(2026, 0, 2, 3, 4).getTime()
 export const HOME = '/home/me'
@@ -22,6 +22,10 @@ export type Stage = {
   /** While set, a sent prompt waits for it, as one does for a busy Claude. */
   busy: Promise<void> | undefined
   asked: string[]
+  /** Why Claude Code turns a sent prompt down, while set. */
+  refusal: string | undefined
+  limits: SessionRateLimit[]
+  agents: AgentInfo[]
   /** How many tokens Claude's next answer takes. */
   answerTokens: number
   /** What this session can't do. */
@@ -53,6 +57,9 @@ export const stage = (on: On, kept: Kept = {}): Stage => {
     locked: new Set(),
     busy: undefined,
     asked: [],
+    refusal: undefined,
+    limits: [],
+    agents: [],
     answerTokens: 1,
     without: new Set(),
     taken: new Set(),
@@ -100,7 +107,7 @@ export const stage = (on: On, kept: Kept = {}): Stage => {
   // What the usage page asks for at the start.
   on('session.id', () => ({ value: 'session-a' }))
   on('session.usage', () => ({
-    value: { startedAt: NOW, context: { window: 200_000 }, rateLimits: [], cost: { usd: 0 } },
+    value: { startedAt: NOW, context: { window: 200_000 }, rateLimits: so.limits, cost: { usd: 0 } },
   }))
   on('session.surfaces', () => ({ value: ['desktop' as const] }))
   on('ui.panes', () => ({ value: [] }))
@@ -179,11 +186,17 @@ export const stage = (on: On, kept: Kept = {}): Stage => {
     return { isFilled: true }
   })
   on('prompt.submit', async (_, e) => {
+    if (so.refusal !== undefined) {
+      return { drop: so.refusal }
+    }
     so.sent.push({ text: e.text })
     await so.busy
 
     return { text: e.text }
   })
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('agent.list', () => ({ value: so.agents }))
   on('model.complete', (_, e) => {
     so.asked.push(String(e.prompt))
 

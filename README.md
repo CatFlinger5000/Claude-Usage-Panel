@@ -76,6 +76,26 @@ These fill themselves when they can: `{{date}}`, `{{time}}`, `{{folder}}`, `{{pa
 
 After a command, words fill the blanks in order. Use quotes for a value with spaces, or name the blank: `/p review file="my file.ts"`. Words that no blank takes go under the prompt.
 
+### Repeat a prompt
+
+Any prompt can go to Claude again each time Claude finishes, for work that takes many rounds, such as "Fix the next failing test".
+
+1. Press **Edit** on a prompt and set **Repeat** to a number of times, or to **until I stop it**. The list then marks it with ↻.
+2. Use or send it as always. From the message box, it starts to repeat when you press Enter, with any changes you made.
+3. After each answer there is a pause of about 5 seconds, and then the same message goes again. A row above the message box shows how far it is, with **Stop repeating** beside it. `/p-stop` does the same.
+
+The number counts every run, the first one too. It stops by itself when:
+
+- it has run that many times
+- you interrupt Claude
+- an answer ends in an error, or Claude declines
+- your session, weekly or monthly spend limit is 95% used, so that it doesn't run on into credits while you're away
+- the chat is closed, cleared or started again
+
+**Every run counts toward your usage**, so start with a small number. A message you send in between is answered first, and the repeating goes on after it. It also waits for agents that Claude left at work. It is one prompt at a time: starting another takes the place of the first.
+
+A command, such as `/compact`, can't repeat, and neither can a project's prompt: save a copy of that one first. A file you mention with `@` is attached only the first time; after that, Claude reads the file itself.
+
 ### On the page
 
 - **Search** by name, text or `#tag`, and sort by name, last used, most used or newest. Each row tells what the list is sorted by, such as how often you used the prompt.
@@ -238,6 +258,7 @@ Run `/p-export` first if you want a backup of your prompts. On a computer, run `
 | `/prompts [search]` | Opens the prompts page |
 | `/p [name] [text]` | Puts a prompt in the message box. With no name, lists them |
 | `/p-send <name> [text]` | Sends a prompt right away |
+| `/p-stop` | Stops the prompt that is [repeating](#repeat-a-prompt) |
 | `/p-save <name> [#tag] [prompt]` | Saves a prompt. With no prompt, saves the last message you sent |
 | `/p-del <name>` | Moves a prompt to the trash |
 | `/p-export [file.json or folder]` | Writes a backup, or one Markdown file per prompt |
@@ -274,7 +295,7 @@ For anything else, [open an issue](https://github.com/Liminality-Visions/Info-Pl
 Everything stays in Claude Code's own plugin storage, on the machine it runs on: the files that start with `info-plus` in `~/.claude/plugins/store`. Uninstalling leaves them there, so delete them if you want the data gone. A cloud session runs on a machine of its own, so what is kept there is separate from your computer's.
 
 - **Usage**: totals, each session's cost and counts, how you set the widgets, and the balance you typed in. Of a file Claude edits, it keeps only the language and the number of lines, never your code.
-- **Prompts**: the ones you save, their earlier versions and the trash, as **plain text**, so don't save passwords or keys in them. The mod warns you when you save one that looks like it holds one. The last message you sent is held in memory for `/p-save`, and saved only if you use it.
+- **Prompts**: the ones you save, their earlier versions and the trash, as **plain text**, so don't save passwords or keys in them. The mod warns you when you save one that looks like it holds one. The last message you sent is held in memory for `/p-save`, and saved only if you use it. So is the message of a prompt that is repeating, until it stops.
 - **Your chat**: it reads Claude's last reply only to fill in `{{reply}}` in a prompt you use, and the text you have selected, or a code block you right-click, only for `{{selection}}` and its rows in the right-click menu. It reads the message box when you put a prompt in it, start a new prompt from it or use `{{draft}}`, and the messages you send to find `;;name`. Nothing of this is saved unless you save it as a prompt.
 - **Files**: it reads `.claude/prompts` in your project, and what you import. It writes files only when you export, and never over one that is already there. It reads what Usage Dial, Usage Panel and Prompt Keeper saved once, to bring it over.
 - **Network**: it has no server and no analytics. The one request it makes is to Claude, on your own account, when you press **Improve with Claude**.
