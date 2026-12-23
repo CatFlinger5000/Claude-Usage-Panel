@@ -2,9 +2,9 @@
 
 # Info+ for Claude
 
-A Claude Code mod that puts two things a press away, in one quiet line above the message box: your **usage**, live, and the **prompts** you type again and again.
+A Claude Code mod that puts two things a press away, in one quiet line above the message box: your **usage**, live, and the **prompts** you type again and again. A prompt can also [**repeat**](#repeat-a-prompt): it goes to Claude again each time Claude finishes, as many times as you set or until you stop it.
 
-![Info+ as a line above the message box, with the Prompts page and the Usage page open](assets/pane.png)
+![Info+ as a line above the message box, then with a prompt repeating, and with the Prompts page, a prompt's blanks and the Usage page open](assets/pane.png)
 
 *Drawn from the mod's own layout with sample figures.*
 
