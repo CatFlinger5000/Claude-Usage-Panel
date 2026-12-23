@@ -2,7 +2,7 @@
 
 ## 0.4.3
 
-- The time until a limit resets counts down by the second, on its own, so the rest of the pane isn't redrawn for it.
+- The time until a limit resets counts down by the second. It is drawn on its own where the app allows that, so the rest of the pane isn't redrawn for it.
 - Every figure shows within a second of changing, where it could take five. The figures wait while you scroll.
 
 ## 0.4.2

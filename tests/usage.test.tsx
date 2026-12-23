@@ -644,15 +644,25 @@ test('the countdown runs to the second by itself, with the pane left alone', asy
   }
 })
 
-test('where the countdown fails, the words to the minute stay', async ($, on) => {
+test('where the countdown cannot run by itself, the pane counts the seconds', async ($, on) => {
   const it = engine(on)
-  on('ui.fault', () => ({}))
+  it.isShown = true
   it.limits = [limit('five_hour', 40)]
   await $.session.start(START)
   it.state.set('view', { isDetailed: false, isEditing: false, countdown: 'failed' })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Client' })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: 'Resets in 1h 0m' })).toBeDefined()
+  for (const text of ['Resets in 59m 59s', 'Resets in 59m 58s', 'Resets in 59m 57s']) {
+    await it.clock.advance(1000)
+    await ui.redraw()
+    expect(await ui.find({ type: 'Text', text })).toBeDefined()
+  }
+  // With no countdown to show, it is drawn once a minute again.
+  it.limits = [limit('seven_day', 62, new Date(NOW + 54 * HOUR).toISOString())]
+  await it.clock.advance(1000)
+  const at = it.state.get('shown').version
+  await it.clock.advance(30_000)
+  expect(it.state.get('shown').version).toBe(at)
   await ui.unmount()
   // Loaded anew, it is tried again.
   await $.session.start(START)

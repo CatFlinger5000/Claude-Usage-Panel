@@ -312,12 +312,22 @@ function resetText(iso: string, now: number): string {
   return `Resets ${when} · in ${duration(ms)}`
 }
 
+// When a limit that is told by the hours left, not by its day, resets.
+function untilReset(l: Limit, now: number): number | undefined {
+  const at = l.resetsAt ? new Date(l.resetsAt).getTime() : NaN
+  return at > now && at - now < 24 * HOUR ? at : undefined
+}
+
 // The reset as it fits under a bar: how long while that is hours, else the day.
-function shortReset(iso: string, now: number): string {
+function shortReset(iso: string, now: number, isToSecond = false): string {
   const at = new Date(iso)
   const ms = at.getTime() - now
   if (Number.isNaN(ms)) return ''
   if (ms <= 0) return 'Resetting now'
+  if (ms < 24 * HOUR && isToSecond) {
+    const s = Math.floor(ms / 1000)
+    return `Resets in ${s < 60 ? `${s}s` : `${duration(ms)} ${String(s % 60).padStart(2, '0')}s`}`
+  }
   if (ms < 24 * HOUR) return `Resets in ${ms < 60_000 ? '<1m' : duration(ms)}`
   return `Resets ${at.toLocaleDateString('en-US', { weekday: 'short' })} ${clockTime(at)}`
 }
@@ -647,10 +657,14 @@ let scrolledAt = -Infinity
 // while they type, customize or scroll.
 async function show($: EngineInterface, cause: 'person' | 'figures') {
   const now = await $.clock.now()
-  if (cause !== 'person' && (now - typedAt < 10_000 || now - scrolledAt < 2000 || (await read($, view)).isCustomizing)) return
+  const { isCustomizing, countdown } = await read($, view)
+  if (cause !== 'person' && (now - typedAt < 10_000 || now - scrolledAt < 2000 || isCustomizing)) return
   const next: Shown = { live: await read($, live), lifetime: await read($, lifetime), credits: await read($, credits), now }
+  // Times are told to the minute, and countdowns to the second run by themselves. Where they
+  // cannot, the pane is drawn each second for them.
+  const step = countdown === 'failed' && next.live.limits.some(l => untilReset(l, now)) ? 1000 : 60_000
   const says = (it: Shown | null) =>
-    it && JSON.stringify({ ...it, now: Math.floor(it.now / 60_000) }, (_, value) => (typeof value === 'number' ? Math.round(value * 100) / 100 : value))
+    it && JSON.stringify({ ...it, now: Math.floor(it.now / step) }, (_, value) => (typeof value === 'number' ? Math.round(value * 100) / 100 : value))
   if (says(next) === says(await read($, shown))) return
   await update($, shown, () => next)
 }
@@ -918,7 +932,7 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e))
 
   // The countdowns tell that they run, and take the place of the plain words then. Where they
-  // cannot run, the words stay.
+  // cannot run, the words stay and count the seconds themselves.
   on('ui.message', async ($, e, next) => {
     await quietly($, async () => {
       if ((await read($, view)).countdown === undefined) await update($, view, (v): View => ({ ...v, countdown: 'running' }))
@@ -927,7 +941,10 @@ export const register: Register = on => {
     return next(e)
   })
   on('ui.fault', async ($, e, next) => {
-    await quietly($, () => update($, view, (v): View => ({ ...v, countdown: 'failed' })))
+    await quietly($, async () => {
+      await $.ui.log(`countdown (${e.surface}, ${e.phase}): ${e.reason}`)
+      await update($, view, (v): View => ({ ...v, countdown: 'failed' }))
+    })
 
     return next(e)
   })
@@ -1145,9 +1162,8 @@ export const register: Register = on => {
 
     const limit = (l: Limit) => {
       const going = pace(l, now)
-      const until = l.resetsAt ? new Date(l.resetsAt).getTime() : NaN
       return gauge(l.kind, limitTitle(l.kind), l.percentUsed, [
-        { text: l.resetsAt ? shortReset(l.resetsAt, now) : '', until: until > now && until - now < 24 * HOUR ? until : undefined },
+        { text: l.resetsAt ? shortReset(l.resetsAt, now, countdown === 'failed') : '', until: untilReset(l, now) },
         { text: going?.text ?? '', color: going?.isShort ? 'warning' : undefined },
       ])
     }
