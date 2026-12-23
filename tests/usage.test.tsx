@@ -59,7 +59,7 @@ type Engine = {
 // What stands in for Claude Code beneath the mod. A test moves the session by changing
 // `id` and `cost`, as a /clear or a resume does, and then raising the event. A test's own
 // answer to one of these events is registered before this, so that it comes first.
-function engine(on: On, { stored, files = {} }: { stored?: Record<string, unknown>; files?: Record<string, string> } = {}): Engine {
+function engine(on: On, { stored, files = {}, now = NOW }: { stored?: Record<string, unknown>; files?: Record<string, string>; now?: number } = {}): Engine {
   const it: Engine = {
     id: 'session-a',
     cost: 0,
@@ -71,7 +71,7 @@ function engine(on: On, { stored, files = {} }: { stored?: Record<string, unknow
     isShown: false,
     store: new Values(stored),
     state: new Values(),
-    clock: mock.clock(on, { now: NOW }),
+    clock: mock.clock(on, { now }),
     env: { HOME: '/home/me' },
   }
   on('state.get', (_$, e) => ({ value: it.state.get(e.key) }) as any)
@@ -537,7 +537,7 @@ test('the pane moves on by itself, and only when it has something new to say', a
     await ui.unmount()
     return found !== undefined
   }
-  // Nothing happens: the app is asked to draw once a minute, for the countdown.
+  // Nothing happens: the app is asked to draw once a minute, for what is told to the minute.
   const first = at()
   await it.clock.advance(59_000)
   expect(at()).toBe(first)
@@ -545,7 +545,7 @@ test('the pane moves on by itself, and only when it has something new to say', a
   expect(at()).toBe(first + 1)
   expect(await reads('Resets in 59m')).toBe(true)
 
-  // Claude works, and its cost climbs all the time: every few seconds. Not for less than a cent.
+  // Claude works, and its cost climbs all the time: it shows within the second. Not for less than a cent.
   it.cost = 0.001
   await it.clock.advance(10_000)
   expect(at()).toBe(first + 1)
@@ -553,8 +553,12 @@ test('the pane moves on by itself, and only when it has something new to say', a
     it.cost = second
     await it.clock.advance(1000)
   }
-  expect(at()).toBeLessThanOrEqual(first + 6)
-  expect(at()).toBeGreaterThanOrEqual(first + 4)
+  expect(at()).toBe(first + 21)
+
+  // A limit that moves does too, with no reply here ending.
+  it.limits = [limit('five_hour', 41)]
+  await it.clock.advance(1000)
+  expect(await reads('41%')).toBe(true)
 
   // A reply that ends shows at once.
   await $.turn.complete(turn('claude-opus-5-5'))
@@ -587,6 +591,72 @@ test('asked again at each step of a scroll, the pane answers the same, and a mov
     expect(JSON.stringify(await ui.drawn())).toBe(drawn)
   }
   await ui.unmount()
+})
+
+test('while the person scrolls the figures stand still, and catch up after', async ($, on) => {
+  const it = engine(on)
+  on('ui.scroll', () => ({}))
+  it.isShown = true
+  await $.session.start(START)
+  const at = () => it.state.get('shown').version as number
+  const first = at()
+  for (let step = 1; step <= 6; step++) {
+    await $.ui.scroll({ component: 'Pane', requestId: 'dial', by: 1 } as any)
+    it.cost += 1
+    await it.clock.advance(1000)
+    expect(at()).toBe(first)
+  }
+  await it.clock.advance(2000)
+  expect(at()).toBe(first + 1)
+})
+
+test('the countdown runs to the second by itself, with the pane left alone', async ($, on) => {
+  // The countdown goes by the clock of the computer it is drawn on.
+  const now = Date.now()
+  const it = engine(on, { now })
+  it.limits = [limit('five_hour', 40, new Date(now + 2 * HOUR + 30_500).toISOString()), limit('seven_day', 62, new Date(now + 54 * HOUR).toISOString())]
+  await $.session.start(START)
+  for (const surface of ['terminal', 'desktop'] as const) {
+    it.state.set('view', { isDetailed: false, isEditing: false })
+    const ui = await $.ui.mount({ ...PANE, surface })
+    // The words stay until it says that it runs. The week is told by its day.
+    expect(await ui.find({ type: 'Text', text: 'Resets in 2h 0m' })).toBeDefined()
+    expect((await ui.findAll({ type: 'Client' })).length).toBe(1)
+    await ui.advance(1000)
+    await ui.redraw()
+    expect(await ui.find({ type: 'Text', text: 'Resets in 2h 0m' })).toBeUndefined()
+    const seconds = async () => Number(/^Resets in 2h 0m (\d\d)s$/.exec((await ui.find({ type: 'Text', text: /^Resets in 2h/, in: 'until-five_hour' }))?.text ?? '')?.[1])
+    const drawn = it.state.get('shown').version
+    const before = await seconds()
+    expect(before).toBeGreaterThan(20)
+    const until = Date.now() + 1100
+    while (Date.now() < until) await Promise.resolve()
+    await ui.advance(1000)
+    expect(await seconds()).toBeLessThan(before)
+    expect(it.state.get('shown').version).toBe(drawn)
+    await ui.unmount()
+  }
+  // These have no such region.
+  for (const surface of ['vscode', 'mobile'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ type: 'Text', text: 'Resets in 2h 0m' })).toBeDefined()
+    await ui.unmount()
+  }
+})
+
+test('where the countdown fails, the words to the minute stay', async ($, on) => {
+  const it = engine(on)
+  on('ui.fault', () => ({}))
+  it.limits = [limit('five_hour', 40)]
+  await $.session.start(START)
+  it.state.set('view', { isDetailed: false, isEditing: false, countdown: 'failed' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Client' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'Resets in 1h 0m' })).toBeDefined()
+  await ui.unmount()
+  // Loaded anew, it is tried again.
+  await $.session.start(START)
+  expect(it.state.get('view').value.countdown).toBeUndefined()
 })
 
 // The desktop app left out what was nested eight deep: every figure of the tables.

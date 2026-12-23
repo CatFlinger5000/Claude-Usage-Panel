@@ -60,6 +60,8 @@ export type View = {
   isEditing: boolean
   /** Whether the widgets are being customized. The figures stand still meanwhile. */
   isCustomizing?: boolean
+  /** Whether the countdowns to the second run where the pane is drawn; unknown until one says so. */
+  countdown?: 'running' | 'failed'
   problem?: string
 }
 

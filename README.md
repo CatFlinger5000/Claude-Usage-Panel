@@ -22,7 +22,9 @@ A Claude Code mod that docks a live dial for your Claude usage beside the conver
 
 The pane fits its room. The desktop app opens it as a small widget with the main figures at a glance. Expand it for everything else: one column beside the conversation, or up to four side by side in the full window.
 
-It is live: a new reading shows at once, cost and tokens climb every few seconds during a long reply, and countdowns move on every minute. When nothing has changed, nothing is redrawn.
+It is live: every figure is checked once a second and shows as soon as it changes, and the time until a limit resets counts down by the second. When nothing has changed, nothing else is redrawn, and the figures wait while you scroll. In the small widget, in VS Code and in the mobile apps, that time goes by the minute.
+
+Claude Code learns how much of a plan limit is used from Claude's replies. So between replies those percentages stand still, and what you use in another chat shows after the next reply in this one.
 
 Lines of code are counted from the first session with version 0.4.0 or newer: what Claude's file tools write, and what its shell commands write where Claude Code reports it. That is in the project's git folder, and not in every kind of session. Commands that bring in existing code, such as `git pull` or switching branches, aren't counted, nor are Markdown, JSON and other text or data files.
 

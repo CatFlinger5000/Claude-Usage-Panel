@@ -587,7 +587,8 @@ async function openSession($: EngineInterface) {
   const limits = toLimits(usage.rateLimits)
   const costUsd = usage.cost?.usd ?? 0
   const isDetailed = (await $.store.get(DETAILS_KEY)) === true
-  await update($, view, v => ({ ...v, isDetailed }))
+  // A countdown that failed is tried again when the mod is loaded anew.
+  await update($, view, v => ({ ...v, isDetailed, countdown: v.countdown === 'failed' ? undefined : v.countdown }))
   const saved = (await $.store.get(LOOKS_KEY)) as Looks | undefined
   await update($, looks, () => saved ?? {})
   await quietly($, () => recordCost($, id, costUsd, limits))
@@ -635,26 +636,22 @@ async function measure($: EngineInterface, usage: Pick<SessionUsage, 'context' |
   if (usage.cost) await recordCost($, old.sessionId, costUsd, limits)
 }
 
-// When a key was last typed in the field for the balance, and when the widgets were last
-// customized.
+// When a key was last typed in the field for the balance, when the widgets were last
+// customized, and when the pane was last scrolled.
 let typedAt = -Infinity
 let customizedAt = -Infinity
+let scrolledAt = -Infinity
 
-// When the pane last got new figures.
-let shownAt = -Infinity
-
-// Hands the pane the figures as they are now, where that changes anything it says. Each time
-// the app draws the whole pane again, so while Claude works that is every few seconds at
-// most. What the person did shows at once; else nothing moves while they type or customize.
-async function show($: EngineInterface, cause: 'person' | 'turn' | 'tick') {
+// Hands the pane the figures as they are now, where that changes anything it says, as the
+// app then draws the whole pane again. What the person did shows at once; else nothing moves
+// while they type, customize or scroll.
+async function show($: EngineInterface, cause: 'person' | 'figures') {
   const now = await $.clock.now()
-  if (cause !== 'person' && (now - typedAt < 10_000 || (await read($, view)).isCustomizing)) return
-  if (cause === 'tick' && now - shownAt < 5000) return
+  if (cause !== 'person' && (now - typedAt < 10_000 || now - scrolledAt < 2000 || (await read($, view)).isCustomizing)) return
   const next: Shown = { live: await read($, live), lifetime: await read($, lifetime), credits: await read($, credits), now }
   const says = (it: Shown | null) =>
     it && JSON.stringify({ ...it, now: Math.floor(it.now / 60_000) }, (_, value) => (typeof value === 'number' ? Math.round(value * 100) / 100 : value))
   if (says(next) === says(await read($, shown))) return
-  shownAt = now
   await update($, shown, () => next)
 }
 
@@ -666,7 +663,7 @@ async function tick($: EngineInterface, isMinute: boolean) {
   if ((await read($, view)).isCustomizing && (await $.clock.now()) - customizedAt > 120_000) await update($, view, v => ({ ...v, isCustomizing: false }))
   if (!isSeen) return
   await measure($, await $.session.usage())
-  await show($, 'tick')
+  await show($, 'figures')
 }
 
 let versionText = ''
@@ -896,7 +893,7 @@ export const register: Register = on => {
         await sync($)
         if (e.agentId) await count($, used, {}, e.agentId)
         else await count($, { ...used, replies: 1 }, { lastTurnTokens: total(used), model: u.model }, MAIN)
-        await show($, 'turn')
+        await show($, 'figures')
       })
     }
 
@@ -906,7 +903,7 @@ export const register: Register = on => {
   on('session.measure', async ($, e, next) => {
     await quietly($, async () => {
       await measure($, e)
-      await show($, 'turn')
+      await show($, 'figures')
     })
 
     return next(e)
@@ -914,15 +911,35 @@ export const register: Register = on => {
 
   // At the end of the pane an app goes on asking for moves of no rows, and each would have the
   // pane drawn again.
-  on('ui.scroll', { component: 'Pane', requestId: PANE }, ($, e, next) => (e.by === 0 ? {} : next(e))).catch(($, e, next) => next(e))
+  on('ui.scroll', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
+    if (e.by === 0) return {}
+    scrolledAt = await $.clock.now()
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // The countdowns tell that they run, and take the place of the plain words then. Where they
+  // cannot run, the words stay.
+  on('ui.message', async ($, e, next) => {
+    await quietly($, async () => {
+      if ((await read($, view)).countdown === undefined) await update($, view, (v): View => ({ ...v, countdown: 'running' }))
+    })
+
+    return next(e)
+  })
+  on('ui.fault', async ($, e, next) => {
+    await quietly($, () => update($, view, (v): View => ({ ...v, countdown: 'failed' })))
+
+    return next(e)
+  })
 
   // Drawn as Claude's own Usage page is: plain headings, dim captions, blue bars, and
   // color otherwise kept for what needs a look.
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button, Input, Link } = $.ui.resolve(e)
     const Svg = e.surface === 'terminal' ? undefined : $.ui.resolve(e).Svg
+    const Client = e.surface === 'terminal' || e.surface === 'desktop' ? $.ui.resolve(e).Client : undefined
     const isTerminal = e.surface === 'terminal'
-    const { isDetailed, isEditing, isCustomizing, problem } = await read($, view)
+    const { isDetailed, isEditing, isCustomizing, problem, countdown } = await read($, view)
     const set = await read($, looks)
     const figures = await read($, shown)
     const kept = figures?.live ?? NOTHING_YET
@@ -1064,12 +1081,22 @@ export const register: Register = on => {
     // How full something is: a bar under its name, or a ring beside it. Small leaves out
     // the captions, but not a warning.
     // The notes keep to one line each, so that none pushes what is below it up and down.
-    const gauge = (id: string, title: string, percent: number, notes: { text: string; color?: string }[]) => {
+    const gauge = (id: string, title: string, percent: number, notes: { text: string; color?: string; until?: number }[]) => {
       const { size, shape } = lookOf(set, id)
       const value = `${percent}%`
       const said = notes.filter(note => note.text !== '')
       const color = size === 'small' ? said.find(note => note.color)?.color : undefined
-      const shownNotes = size === 'small' ? [] : said.map(note => caption(note.text, note.color, 'truncate'))
+      const words = (note: (typeof said)[number]) => caption(note.text, note.color, 'truncate')
+      const shownNotes = (size === 'small' ? [] : said).map(note =>
+        Client && note.until !== undefined && countdown !== 'failed' ? (
+          <Box flexDirection="row" key="until">
+            {countdown !== 'running' && words(note)}
+            <Client key={`until-${id}`} module="./countdown.tsx" props={{ at: note.until, isQuiet: countdown !== 'running' }} />
+          </Box>
+        ) : (
+          words(note)
+        ),
+      )
       // There is no room to say that a week is for all models; one for a single model says so.
       const name = title.replace(' (all models)', '')
       if (Svg && shape === 'ring') {
@@ -1118,8 +1145,9 @@ export const register: Register = on => {
 
     const limit = (l: Limit) => {
       const going = pace(l, now)
+      const until = l.resetsAt ? new Date(l.resetsAt).getTime() : NaN
       return gauge(l.kind, limitTitle(l.kind), l.percentUsed, [
-        { text: l.resetsAt ? shortReset(l.resetsAt, now) : '' },
+        { text: l.resetsAt ? shortReset(l.resetsAt, now) : '', until: until > now && until - now < 24 * HOUR ? until : undefined },
         { text: going?.text ?? '', color: going?.isShort ? 'warning' : undefined },
       ])
     }

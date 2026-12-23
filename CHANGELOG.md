@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.3
+
+- The time until a limit resets counts down by the second, on its own, so the rest of the pane isn't redrawn for it.
+- Every figure shows within a second of changing, where it could take five. The figures wait while you scroll.
+
 ## 0.4.2
 
 - `/usage-dial 12.78` sets the credit balance; the word `credits` can be left out.
