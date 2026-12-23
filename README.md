@@ -131,7 +131,7 @@ It needs Claude Code 2.1.339 or newer. In the desktop app, keep the app up to da
 
 ### On your computer
 
-You need [Git](https://git-scm.com/downloads) on the computer first, as Claude Code uses it to download Info+. If `git --version` prints a version, you have it. If not, install it with the line for your system:
+Claude Code downloads Info+ with [Git](https://git-scm.com/downloads), so the computer needs Git too. Many have it already. With the desktop app, the message below checks for it and helps you install it. In a terminal, `git --version` tells you. If it isn't there, install it with the line for your system, then close and reopen the terminal:
 
 | System | Command |
 | --- | --- |
@@ -139,15 +139,15 @@ You need [Git](https://git-scm.com/downloads) on the computer first, as Claude C
 | Mac | `xcode-select --install` |
 | Ubuntu or Debian | `sudo apt install git` |
 
-Then close and reopen the terminal or the desktop app, so that it finds Git.
-
-**With the desktop app** (no terminal needed once you have Git):
+**With the desktop app** (no terminal needed):
 
 1. Start a new chat in **Code** and choose **Local**, not a cloud environment. Any folder will do.
 2. Paste this message and send it. Claude does the rest, and asks before it runs anything if your settings say so:
 
    ```
    Set up the Claude Code plugin Info+ on this computer. Use the `claude` command, or if it isn't found, the program named by the environment variable CLAUDE_CODE_EXECPATH.
+
+   First run `git --version`. If Git isn't installed, tell me, offer to install it for me, and stop there: I have to quit and reopen the app before you can go on.
 
    1. Run `claude plugin marketplace list` and `claude plugin list`. If the marketplaces claude-usage-panel or usage-dial are there, remove them with `claude plugin marketplace remove`: they hold older versions of Info+. If prompt-keeper is installed, run `claude plugin uninstall prompt-keeper@prompt-keeper`: it is part of Info+ now. Remove nothing else, and leave the files in .claude/plugins/store alone.
    2. If info-plus isn't installed, run `claude plugin install info-plus --marketplace Liminality-Visions/Info-Plus-for-Claude`. If it is, run `claude plugin marketplace update info-plus` and then `claude plugin update info-plus@info-plus`.
@@ -250,9 +250,9 @@ Claude Code doesn't give mods the credit balance, so you enter it once and the p
 
 ## Troubleshooting
 
-- **Nothing shows.** Run `/info`. If Claude Code doesn't know the command, check that `claude --version` is 2.1.339 or newer and that `claude plugin list` shows info-plus as enabled, then start a new session.
+- **Nothing shows.** Run `/info`. If Claude Code doesn't know the command, Info+ isn't installed where that chat runs, or Claude Code is older than 2.1.339. In the desktop app, update the app and send [the setup message](#on-your-computer) in a **Local** chat. In a terminal, check `claude --version` and `claude plugin list`, which should show info-plus as enabled. Then start a new chat.
 - **The terminal says `claude` is not recognized, or not found.** The desktop app doesn't add that command. Use [the setup message](#on-your-computer) in the app instead.
-- **The install stops with `Executable not found in $PATH: "git"`.** Git isn't installed on that computer, or Claude Code was open while you installed it. See [On your computer](#on-your-computer).
+- **The install stops with `Executable not found in $PATH: "git"`.** Git isn't installed on that computer, or Claude Code was open while you installed it. Install it as [On your computer](#on-your-computer) says, quit Claude Code fully, and open it again.
 - **It shows in cloud chats but not on your computer, or the other way round.** They are separate installs. See [Install](#install) for the one that is missing.
 - **A new chat still opens Usage Panel or Usage Dial.** The old version is still installed on that computer. See [Moving from an older version](#moving-from-an-older-version).
 - **Cloud chats don't have it.** On [claude.ai/customize/plugins](https://claude.ai/customize/plugins), check that Info+ itself is added, not only its marketplace, and that you're signed in with the same account. If they still start without it, put this in **Setup script** in your cloud environment's settings, and start a new chat:

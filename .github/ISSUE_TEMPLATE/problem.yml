@@ -1,0 +1,34 @@
+name: Something isn't working
+description: Tell us what went wrong with Info+
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: A screenshot helps. Leave out anything private.
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where were you using it?
+      options:
+        - Desktop app, Local chat
+        - Cloud chat
+        - Terminal
+        - VS Code
+        - Mobile app
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Your system
+      placeholder: Windows 11, macOS, Linux
+  - type: input
+    id: version
+    attributes:
+      label: Info+ version
+      description: It is at the end of Usage → Show details. Leave it empty if Info+ doesn't show.
+      placeholder: 0.6.1.2
