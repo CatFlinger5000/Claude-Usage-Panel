@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.1.2
+
+- The README has a way to install Info+, update it and move over from an older version with the desktop app alone: one message to paste in a Local chat. It also has first steps, and says how the copy on your account and the copy on each computer are updated. The mod itself is the same as in 0.6.1.
+
 ## 0.6.1
 
 - Info+ is now published by Liminality Visions, at [Liminality-Visions/Info-Plus-for-Claude](https://github.com/Liminality-Visions/Info-Plus-for-Claude). The old addresses lead there.
