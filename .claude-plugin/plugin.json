@@ -1,7 +1,7 @@
 {
   "name": "usage-dial",
   "displayName": "Usage Dial",
-  "version": "0.4.3",
+  "version": "0.5.0",
   "description": "A live dial for your Claude usage: context window, plan limits, credits, cost, tokens and lines of code",
   "author": { "name": "CatFlinger5000", "url": "https://github.com/CatFlinger5000" },
   "homepage": "https://github.com/CatFlinger5000/Claude-Usage-Panel",

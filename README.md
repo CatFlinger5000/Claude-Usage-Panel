@@ -20,7 +20,9 @@ A Claude Code mod that docks a live dial for your Claude usage beside the conver
 
 **Customize**, at the top of the pane, sets how each widget looks: small, medium or large, and a bar or a circle. Your choices are kept for every session. The terminal can't draw circles, so there it sets the size only.
 
-The pane fits its room. The desktop app opens it as a small widget with the main figures at a glance. Expand it for everything else: one column beside the conversation, or up to four side by side in the full window.
+**In the desktop app** it is one quiet line above the message box: context, session and week with their circles, and the cost. **Usage** opens everything in the same place, and **Close** folds it up again. If you'd rather have it beside the conversation, **Side panel** in the opened view puts it there, under a tab that the app labels as a plugin's.
+
+**In a terminal** it is a pane beside the conversation. A pane fits its room: one column when docked, or up to four side by side in the full window.
 
 It is live: every figure is checked once a second and shows as soon as it changes, and the time until a limit resets counts down by the second. When nothing else has changed, only the countdown is redrawn; where the app can't draw it by itself, the pane is redrawn with it. The figures wait while you scroll. In the small widget, in VS Code and in the mobile apps, that time goes by the minute.
 
@@ -86,7 +88,7 @@ To update, run `claude plugin marketplace update usage-dial`, then `claude plugi
 
 | Command | What it does |
 | --- | --- |
-| `/usage-dial` | Opens the pane. Where no pane can be shown, it prints the main figures instead |
+| `/usage-dial` | Opens the pane; in the desktop app, opens or closes the full view above the message box. Where neither can be shown, it prints the main figures instead |
 | `/usage-dial 12.78` | Sets your usage-credit balance (copy it from Settings → Usage → Current balance). `/usage-dial credits 12.78` does the same |
 | `/usage-dial credits` | Shows the estimated balance left |
 

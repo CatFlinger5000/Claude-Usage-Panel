@@ -38,6 +38,8 @@ type Engine = {
   startedAt: number
   limits: SessionRateLimit[]
   logged: string[]
+  /** Where the session draws. */
+  surfaces: ('terminal' | 'desktop' | 'mobile' | 'vscode')[]
   /** How many times the mod opened its pane. */
   opened: number
   /** Whether a pane can be shown at all. Where it can, the command says nothing. */
@@ -67,6 +69,7 @@ function engine(on: On, { stored, files = {}, now = NOW }: { stored?: Record<str
     limits: [],
     logged: [],
     opened: 0,
+    surfaces: ['terminal'],
     canPlace: false,
     isShown: false,
     store: new Values(stored),
@@ -102,6 +105,7 @@ function engine(on: On, { stored, files = {}, now = NOW }: { stored?: Record<str
     return { value: it.canPlace ? { isPlaced: true as const } : { isPlaced: false as const, reason: 'no surface' } }
   })
   on('ui.panes', () => ({ value: [{ id: 'dial', title: 'Usage Dial', isShown: it.isShown, isFocused: false, isPlaced: true }] }))
+  on('session.surfaces', () => ({ value: it.surfaces }))
   on('ui.log', (_$, e) => {
     it.logged.push(e.text)
     return { value: undefined }
@@ -679,6 +683,14 @@ test('nothing the pane draws is nested deeper than the desktop app draws', async
   await $.turn.complete(turn('claude-opus-5-5'))
   type Node = string | { type: string; children?: Node[] }
   const depth = (node: Node): number => (typeof node === 'string' ? 0 : 1 + Math.max(0, ...(node.children ?? []).map(depth)))
+  // Above the message box what is drawn is one level further down.
+  it.state.set('view', { isDetailed: true, isEditing: true, isOpen: true })
+  for (const bodyColumns of [45, 90, 200]) {
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop', props: { ...BAND.props, bodyColumns } })
+    expect(depth((await ui.drawn()) as Node)).toBeLessThanOrEqual(6)
+    expect((await ui.findAll({ type: 'Text', text: '166' })).length).toBe(2)
+    await ui.unmount()
+  }
   for (const placement of ['dock', 'full', 'widget'] as const)
     for (const isCustomizing of [false, true]) {
       const ui = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, placement, bodyColumns: placement === 'full' ? 200 : 30 } })
@@ -840,6 +852,67 @@ test('the pane opens by itself once, and only where it docks beside the conversa
   await draw('terminal', { columns: 160, rows: 50, isFullscreen: true })
   await draw('desktop')
   expect(it.opened).toBe(1)
+})
+
+test('in the desktop app it is a line above the message box, which opens into everything', async ($, on) => {
+  const it = engine(on, { stored: { credits: { balanceUsd: 12.78, setAt: '2026-01-01T00:00:00Z', spentUsd: 0 } } })
+  on('ui.render', { component: 'AbovePrompt' }, ($, e) => {
+    const { Box } = $.ui.resolve(e)
+    return <Box key="none" />
+  })
+  it.surfaces = ['desktop']
+  await $.session.start(START)
+  await $.session.measure(measured(it, 2, [limit('five_hour', 40), limit('seven_day', 62, new Date(NOW + 54 * HOUR).toISOString())]))
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop', props: { ...BAND.props, bodyColumns: 90 } })
+  const texts = async () => (await ui.findAll({ type: 'Text' })).map(found => found.text)
+
+  // No pane, so no tab.
+  expect(it.opened).toBe(0)
+  expect(await texts()).toEqual(['Context 25%', 'Session 40% · 1h 0m', 'Week 62%', '$2.00'])
+  // Seen without a pane too, it is kept up to date.
+  it.cost = 3
+  await it.clock.advance(1000)
+  await ui.redraw()
+  expect(await texts()).toContain('$3.00')
+
+  await ui.press({ key: 'open' })
+  await ui.redraw()
+  for (const text of ['Context window', 'Current session', 'Usage credits', 'Tokens', 'Lines of code']) expect(await ui.find({ type: 'Text', text })).toBeDefined()
+  await ui.press({ key: 'customize' })
+  await ui.redraw()
+  expect(await ui.find({ key: 'done' })).toBeDefined()
+  await ui.press({ key: 'close' })
+  await ui.redraw()
+  expect(await texts()).toHaveLength(4)
+
+  // The command opens it and folds it up, with nothing said in the chat.
+  expect((await $.command.run(run(''))).text).toBeUndefined()
+  await ui.redraw()
+  expect(await ui.find({ key: 'done' })).toBeUndefined()
+  expect(await ui.find({ key: 'customize' })).toBeDefined()
+  await $.command.run(run(''))
+  await ui.redraw()
+  expect(await texts()).toHaveLength(4)
+  expect(it.opened).toBe(0)
+
+  // The side panel is there for whoever wants it.
+  it.canPlace = true
+  await $.command.run(run(''))
+  await ui.redraw()
+  await ui.press({ key: 'dock' })
+  await ui.redraw()
+  expect(it.opened).toBe(1)
+  expect(await texts()).toHaveLength(4)
+
+  // It gives way to a survey, and to being folded away.
+  await ui.redraw({ ...BAND.props, hasSurvey: true } as any)
+  expect(await texts()).toHaveLength(0)
+  await ui.unmount()
+
+  // Where there is little room, the least needed is left out.
+  const narrow = await $.ui.mount({ ...BAND, surface: 'desktop', props: { ...BAND.props, bodyColumns: 45 } })
+  expect((await narrow.findAll({ type: 'Text' })).map(found => found.text)).toEqual(['Context –', 'Session 40%', 'Week 62%'])
+  await narrow.unmount()
 })
 
 test('above the prompt and as a widget, the pane is a few rows', async ($, on) => {

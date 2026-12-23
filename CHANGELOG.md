@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0
+
+- In the desktop app, Usage Dial is now a line above the message box instead of a side panel, so it no longer sits under a "Plugin" tab. **Usage** opens everything in the same place. The side panel is still there, behind a button in the opened view.
+- With room for two columns, the Tokens and Lines of code tables stand side by side.
+
 ## 0.4.3
 
 - The time until a limit resets counts down by the second. It is drawn on its own where the app allows that, so the rest of the pane isn't redrawn for it.

@@ -1,13 +1,11 @@
 import { atom, read, update } from 'claude-code'
-import type { BuiltinToolResults, EngineInterface, PromptOrigin, Register, RenderChildren, SessionUsage, TurnUsage } from 'claude-code'
+import type { BuiltinToolResults, EngineInterface, PromptOrigin, Register, RenderChildren, RenderInput, SessionUsage, TurnUsage } from 'claude-code'
 
 import type { Code, Credits, Lifetime, Limit, Lines, Live, Look, Looks, SessionCounts, Shown, Tokens, View } from '../types'
 
 const PANE = 'dial'
 const TITLE = 'Usage Dial'
-// The desktop app shows the pane as a small widget, which the person can expand; it reads
-// this when it first shows the pane. Any other surface seats the pane as it always does.
-const OPEN = { id: PANE, title: TITLE, placement: 'widget' } as const
+const OPEN = { id: PANE, title: TITLE } as const
 
 // Keys in $.store, which every session shares.
 const STORE_KEY = 'lifetime'
@@ -646,6 +644,11 @@ async function measure($: EngineInterface, usage: Pick<SessionUsage, 'context' |
   if (usage.cost) await recordCost($, old.sessionId, costUsd, limits)
 }
 
+// Whether the desktop app has drawn the line above the message box, and whether a pane was in
+// sight at the last look.
+let hasLine = false
+let isPaneSeen = false
+
 // When a key was last typed in the field for the balance, when the widgets were last
 // customized, and when the pane was last scrolled.
 let typedAt = -Infinity
@@ -657,12 +660,12 @@ let scrolledAt = -Infinity
 // while they type, customize or scroll.
 async function show($: EngineInterface, cause: 'person' | 'figures') {
   const now = await $.clock.now()
-  const { isCustomizing, countdown } = await read($, view)
+  const { isCustomizing, isOpen, countdown } = await read($, view)
   if (cause !== 'person' && (now - typedAt < 10_000 || now - scrolledAt < 2000 || isCustomizing)) return
   const next: Shown = { live: await read($, live), lifetime: await read($, lifetime), credits: await read($, credits), now }
   // Times are told to the minute, and countdowns to the second run by themselves. Where they
   // cannot, the pane is drawn each second for them.
-  const step = countdown === 'failed' && next.live.limits.some(l => untilReset(l, now)) ? 1000 : 60_000
+  const step = countdown === 'failed' && (isOpen || isPaneSeen) && next.live.limits.some(l => untilReset(l, now)) ? 1000 : 60_000
   const says = (it: Shown | null) =>
     it && JSON.stringify({ ...it, now: Math.floor(it.now / step) }, (_, value) => (typeof value === 'number' ? Math.round(value * 100) / 100 : value))
   if (says(next) === says(await read($, shown))) return
@@ -672,12 +675,19 @@ async function show($: EngineInterface, cause: 'person' | 'figures') {
 // Once a second while someone can see the pane, and once a minute to be safe where a
 // surface does not say that it shows it.
 async function tick($: EngineInterface, isMinute: boolean) {
-  const isSeen = isMinute || (await $.ui.panes()).some(pane => pane.id === PANE && pane.isShown)
+  isPaneSeen = (await $.ui.panes()).some(pane => pane.id === PANE && pane.isShown)
+  const isSeen = isMinute || isPaneSeen || (hasLine && (await $.session.surfaces()).includes('desktop'))
   // Customizing that was left open ends by itself, as the figures stand still meanwhile.
   if ((await read($, view)).isCustomizing && (await $.clock.now()) - customizedAt > 120_000) await update($, view, v => ({ ...v, isCustomizing: false }))
   if (!isSeen) return
   await measure($, await $.session.usage())
   await show($, 'figures')
+}
+
+// Opens the line above the message box into everything, or folds it up again.
+async function toggle($: EngineInterface) {
+  await update($, view, v => ({ ...v, isOpen: !v.isOpen, isCustomizing: false, isEditing: false, problem: undefined }))
+  await show($, 'person')
 }
 
 let versionText = ''
@@ -735,6 +745,525 @@ async function setBalance($: EngineInterface, text: string): Promise<boolean> {
   return true
 }
 
+// The pane, or what stands for it above the message box.
+async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'AbovePrompt', 'desktop'>) {
+  const { Box, Text, Button, Input, Link } = $.ui.resolve(e)
+  const seat = e.component === 'Pane' ? e.props.placement : 'line'
+  const Svg = e.surface === 'terminal' ? undefined : $.ui.resolve(e).Svg
+  const Client = e.surface === 'terminal' || e.surface === 'desktop' ? $.ui.resolve(e).Client : undefined
+  const isTerminal = e.surface === 'terminal'
+  const { isDetailed, isEditing, isCustomizing, isOpen, problem, countdown } = await read($, view)
+  const set = await read($, looks)
+  const figures = await read($, shown)
+  const kept = figures?.live ?? NOTHING_YET
+  const s = soFar(kept, kept)
+  const life = soFar(figures?.lifetime ?? NO_TOTALS, kept)
+  const wallet = figures?.credits ?? null
+  const now = figures?.now ?? 0
+
+  const row = (label: string, value: string) => (
+    <Box flexDirection="row" justifyContent="space-between" gap={1}>
+      <Text dimColor>{label}</Text>
+      <Text tabular>{value}</Text>
+    </Box>
+  )
+  const heading = (title: string, value?: string, color?: string) => (
+    <Box flexDirection="row" justifyContent="space-between" gap={1}>
+      <Text weight="semibold">{title}</Text>
+      {value !== undefined && (
+        <Text tabular color={color}>
+          {value}
+        </Text>
+      )}
+    </Box>
+  )
+  const caption = (text: string, color?: string, wrap: 'wrap' | 'truncate' = 'wrap') => (
+    <Text size="caption" dimColor={color === undefined} color={color} wrap={wrap} tabular>
+      {text}
+    </Text>
+  )
+  const bar = (percent: number, size?: Required<Look>['size']) => {
+    const filled = Math.round(Math.max(0, Math.min(100, percent)))
+    const { height, track, fill } = barStyle(percent, isTerminal, size)
+    return (
+      <Box flexGrow={1} height={height} backgroundColor={track}>
+        {filled > 0 && <Box width={`${filled}%`} height={height} backgroundColor={fill} />}
+      </Box>
+    )
+  }
+  const usedUp = isUsedUp(s.limits, now) && (
+    <Text color="warning">{wallet ? '● Paying from usage credits now' : '● Plan limit used up'}</Text>
+  )
+
+  const until = (l: Limit) => {
+    const ms = l.resetsAt ? new Date(l.resetsAt).getTime() - now : NaN
+    return ms > 0 ? duration(ms) : ''
+  }
+  const gauges = [
+    { id: 'context', name: 'Context', percent: s.contextPercent, note: '', isShort: false },
+    ...s.limits.map(l => ({ id: l.kind, name: shortTitle(l.kind), percent: l.percentUsed as number | undefined, note: until(l), isShort: pace(l, now)?.isShort === true })),
+  ]
+
+  // One quiet line, as the app's own notes about a conversation are. What does not fit is left
+  // out from the least needed on, never wrapped.
+  if (seat === 'line' && !isOpen) {
+    const { bodyColumns } = e.props
+    return (
+      <Box flexDirection="row" alignItems="center" columnGap={2} paddingX={1} width="100%">
+        {gauges.map(({ id, name, percent, note, isShort }) => (
+          <Box flexDirection="row" alignItems="center" columnGap={1} flexShrink={0} key={id}>
+            {Svg && bodyColumns >= 60 && <Svg source={ringSvg(percent ?? 0)} alt="" width={14} height={14} />}
+            {caption(
+              [`${name} ${percent === undefined ? '–' : `${percent}%`}`, bodyColumns >= 70 && (id !== 'seven_day' || isShort) ? note : ''].filter(Boolean).join(' · '),
+              isShort || (percent ?? 0) >= 90 ? 'warning' : undefined,
+              'truncate',
+            )}
+          </Box>
+        ))}
+        <Box flexGrow={1} />
+        {bodyColumns >= 60 && caption(isUsedUp(s.limits, now) && wallet ? `${usd(creditsLeft(wallet))} credits left` : usd(s.costUsd))}
+        <Button key="open" label="Show usage" plain dimColor onPress={() => toggle($)}>
+          Usage
+        </Button>
+      </Box>
+    )
+  }
+
+  // Above the prompt, and as the desktop app's small widget, there is room for a few
+  // rows: what is worth a glance, with the rest in /usage-dial's text.
+  if (seat === 'inline' || seat === 'widget') {
+    const { added, removed } = linesOf(s.code)
+    // Circles side by side, unless every widget was turned into a bar.
+    const isRound = Svg && gauges.some(({ id }) => lookOf(set, id).shape === 'ring')
+    return (
+      <Box flexDirection="column" paddingX={1} rowGap={isTerminal ? 0 : 0.5}>
+        {isRound ? (
+          <Box flexDirection="row" flexWrap="wrap" justifyContent="space-around" columnGap={2} rowGap={1} marginBottom={0.5}>
+            {gauges.map(({ id, name, percent, note, isShort }) => (
+              <Box flexDirection="column" alignItems="center" key={id}>
+                <Svg source={ringSvg(percent ?? 0)} alt={percent === undefined ? `${name}: no reply yet` : `${name} ${percent}% used`} width={48} height={48} />
+                <Text weight="semibold" tabular color={isShort ? 'warning' : undefined}>
+                  {percent === undefined ? '–' : `${percent}%`}
+                </Text>
+                {caption(name)}
+                {note !== '' && caption(note)}
+              </Box>
+            ))}
+          </Box>
+        ) : (
+          gauges.map(({ id, name, percent, note }) => (
+            <Box flexDirection="row" alignItems="center" gap={1} key={id}>
+              <Box width={8}>
+                <Text dimColor>{name}</Text>
+              </Box>
+              {bar(percent ?? 0)}
+              <Text tabular>{percent === undefined ? 'no reply yet' : [`${percent}%`, note].filter(Boolean).join(' · ')}</Text>
+            </Box>
+          ))
+        )}
+        {usedUp}
+        {isTerminal ? row('Cost (est.)', `${usd(s.costUsd)} · ${usd(life.costUsd)} all time`) : row('Cost (est.)', usd(s.costUsd))}
+        {!isTerminal && row('All time', usd(life.costUsd))}
+        {wallet && row('Credits (est.)', usd(creditsLeft(wallet)))}
+        {!isTerminal && added + removed > 0 && row('Lines of code', `+${added} −${removed}`)}
+      </Box>
+    )
+  }
+
+  // A press changes what is drawn at once, then what is saved for the next session.
+  const restyle = async (next: (old: Looks) => Looks) => {
+    customizedAt = await $.clock.now()
+    await update($, looks, next)
+    await quietly($, () => change<Looks>($, LOOKS_KEY, old => next(old ?? {})))
+  }
+  const resize = (id: string, sizes: readonly Required<Look>['size'][], by: 1 | -1) =>
+    restyle(old => {
+      const look = lookOf(old, id)
+      const at = Math.max(0, Math.min(sizes.length - 1, sizes.indexOf(look.size) + by))
+      return { ...old, [id]: { ...look, size: sizes[at]! } }
+    })
+  const reshape = (id: string) =>
+    restyle(old => {
+      const look = lookOf(old, id)
+      return { ...old, [id]: { ...look, shape: look.shape === 'ring' ? 'bar' : 'ring' } }
+    })
+
+  const customize = async (isOn: boolean) => {
+    customizedAt = await $.clock.now()
+    await update($, view, v => ({ ...v, isCustomizing: isOn }))
+    if (!isOn) await show($, 'person')
+  }
+  // The controls of all widgets, in one place above them, where no change moves them.
+  const controls = (id: string, name: string, { sizes = SIZES as readonly Required<Look>['size'][], hasShape = true } = {}) => {
+    const { size, shape } = lookOf(set, id)
+    return (
+      <Box flexDirection="row" alignItems="center" gap={1} width={34} flexShrink={1} key={`look-${id}`}>
+        <Box width={8} flexShrink={0}>
+          <Text wrap="truncate">{name}</Text>
+        </Box>
+        <Button key={`smaller-${id}`} label="Smaller" dimColor={size === sizes[0]} onPress={() => resize(id, sizes, -1)}>
+          −
+        </Button>
+        <Button key={`larger-${id}`} label="Larger" dimColor={size === sizes[sizes.length - 1]} onPress={() => resize(id, sizes, 1)}>
+          +
+        </Button>
+        {Svg && hasShape && (
+          <Button key={`shape-${id}`} onPress={() => reshape(id)}>
+            {shape === 'ring' ? 'Bar' : 'Circle'}
+          </Button>
+        )}
+        {!Svg && caption(size)}
+      </Box>
+    )
+  }
+
+  // How full something is: a bar under its name, or a ring beside it. Small leaves out
+  // the captions, but not a warning.
+  // The notes keep to one line each, so that none pushes what is below it up and down.
+  const gauge = (id: string, title: string, percent: number, notes: { text: string; color?: string; until?: number }[]) => {
+    const { size, shape } = lookOf(set, id)
+    const value = `${percent}%`
+    const said = notes.filter(note => note.text !== '')
+    const color = size === 'small' ? said.find(note => note.color)?.color : undefined
+    const words = (note: (typeof said)[number]) => caption(note.text, note.color, 'truncate')
+    const shownNotes = (size === 'small' ? [] : said).map(note =>
+      Client && note.until !== undefined && countdown !== 'failed' ? (
+        <Box flexDirection="row" key="until">
+          {countdown !== 'running' && words(note)}
+          <Client key={`until-${id}`} module="./countdown.tsx" props={{ at: note.until, isQuiet: countdown !== 'running' }} />
+        </Box>
+      ) : (
+        words(note)
+      ),
+    )
+    // There is no room to say that a week is for all models; one for a single model says so.
+    const name = title.replace(' (all models)', '')
+    if (Svg && shape === 'ring') {
+      const width = RING_WIDTH[size]
+      return (
+        <Box flexDirection="row" alignItems="center" gap={2} key={id}>
+          <Svg source={ringSvg(percent)} alt={`${title} ${value} used`} width={width} height={width} />
+          <Box flexDirection="column" flexGrow={1} flexShrink={1}>
+            {size === 'small' ? heading(name, value, color) : <Text weight="semibold">{name}</Text>}
+            {size !== 'small' && (
+              <Text size="title" weight="semibold" tabular>
+                {value}
+              </Text>
+            )}
+            {shownNotes}
+          </Box>
+        </Box>
+      )
+    }
+    return (
+      <Box flexDirection="column" rowGap={isTerminal ? 0 : 0.5} key={id}>
+        {heading(name, value, color)}
+        {bar(percent, size)}
+        {shownNotes.length > 0 && (
+          <Box flexDirection="row" justifyContent="space-between" gap={1}>
+            {shownNotes}
+          </Box>
+        )}
+      </Box>
+    )
+  }
+
+  const context = () => {
+    if (s.contextPercent === undefined) {
+      return (
+        <Box flexDirection="column" key="context">
+          {heading('Context window')}
+          {caption('Waiting for the first reply.')}
+        </Box>
+      )
+    }
+    const used = `${short(s.contextTokens ?? 0)} of ${short(s.contextWindow)} tokens`
+    const left = `${short(Math.max(0, s.contextWindow - (s.contextTokens ?? 0)))} left`
+    return gauge('context', 'Context window', s.contextPercent, [{ text: isTerminal ? `${used} · ${left}` : used }])
+  }
+
+  const limit = (l: Limit) => {
+    const going = pace(l, now)
+    return gauge(l.kind, limitTitle(l.kind), l.percentUsed, [
+      { text: l.resetsAt ? shortReset(l.resetsAt, now, countdown === 'failed') : '', until: untilReset(l, now) },
+      { text: going?.text ?? '', color: going?.isShort ? 'warning' : undefined },
+    ])
+  }
+
+  const edit = (isOpen: boolean) => update($, view, v => ({ ...v, isEditing: isOpen, problem: undefined }))
+  const type = async (text: string) => {
+    typedAt = text === '' ? -Infinity : await $.clock.now()
+  }
+  const save = async (text: string) => {
+    let wrong: string | undefined
+    try {
+      if (!(await setBalance($, text))) wrong = 'Type an amount, such as 12.78.'
+    } catch (error) {
+      wrong = `Not saved: ${error instanceof Error ? error.message : String(error)}`
+    }
+    if (wrong) await update($, view, v => ({ ...v, problem: wrong }))
+  }
+  // The link opens Claude's own page with the figure; the field to type it in waits beneath.
+  const field = (link: string) => (
+    <Box flexDirection="column" rowGap={isTerminal ? 0 : 0.5}>
+      <Text>
+        <Link href={USAGE_PAGE}>{link}</Link>
+      </Text>
+      <Input key="balance" placeholder="12.78" submitLabel="save" onInput={text => type(text)} onSubmit={text => save(text)} />
+      {caption(problem ?? 'Type your current balance, then Enter.', problem && 'error')}
+    </Box>
+  )
+  const balance = () => (
+    <Box flexDirection="column" rowGap={isTerminal ? 0 : 0.5} key="credits">
+      {heading('Usage credits', wallet ? usd(creditsLeft(wallet)) : undefined)}
+      {!wallet && field('Add balance ↗')}
+      {wallet && caption(`Estimate · ${usd(wallet.spentUsd)} spent since ${day(wallet.setAt).replace(/,.*/, '')}`)}
+      {wallet && isEditing && field('See your balance ↗')}
+      {wallet && (
+        <Box flexDirection="row">
+          <Button key={isEditing ? 'cancel-balance' : 'edit-balance'} onPress={() => edit(!isEditing)}>
+            {isEditing ? 'Cancel' : 'Update balance'}
+          </Button>
+        </Box>
+      )}
+    </Box>
+  )
+
+  const figure = (value: string, label: string) => (
+    <Box flexDirection="column" width="50%">
+      <Text size="title" weight="semibold" tabular>
+        {value}
+      </Text>
+      {caption(label)}
+    </Box>
+  )
+
+  // What makes up a figure: a bar in colors, and a table whose dots are the bar's key.
+  // `ink` is the color in a drawing, which cannot use the theme's.
+  type Row = { label: string; color: string; ink?: string; session: number; all: number }
+  const line = (key: string, label: RenderChildren, session: RenderChildren, all: RenderChildren) => (
+    <Box flexDirection="row" key={key}>
+      <Box flexDirection="row" flexGrow={1} flexShrink={1} gap={1}>
+        {label}
+      </Box>
+      {[session, all].map((value, i) => (
+        <Box width={isTerminal ? 10 : 7} flexShrink={0} justifyContent="flex-end" key={`${key}-${i}`}>
+          {value}
+        </Box>
+      ))}
+    </Box>
+  )
+  const breakdown = (id: string, title: string, rows: Row[], sums: Omit<Row, 'color'>[]) => {
+    const { size, shape } = lookOf(set, id)
+    const isPie = Svg !== undefined && shape === 'ring'
+    const { height, track } = barStyle(0, isTerminal, size)
+    const widths = shares(rows.map(r => (rows.some(one => one.session > 0) ? r.session : r.all)))
+    const number = (n: number, isSum = false) => (
+      <Text weight={isSum ? 'semibold' : undefined} tabular>
+        {short(n)}
+      </Text>
+    )
+    return (
+      <Box flexDirection="column" rowGap={isTerminal ? 0 : 0.5} key={id}>
+        {line('title', <Text weight="semibold">{title}</Text>, caption('Session'), caption('All time'))}
+        {Svg && isPie ? (
+          <Box flexDirection="row" justifyContent="center" marginY={0.5} key="shares">
+            <Svg
+              source={pieSvg(rows.map((r, i) => ({ color: r.ink ?? r.color, percent: widths[i]! })))}
+              alt={`${title}: ${rows.map((r, i) => `${r.label} ${widths[i]}%`).join(', ')}`}
+              width={PIE_WIDTH[size]}
+              height={PIE_WIDTH[size]}
+            />
+          </Box>
+        ) : (
+          <Box flexDirection="row" height={height} backgroundColor={track} marginBottom={isTerminal ? 0 : 0.5} key="shares">
+            {rows.map((r, i) => widths[i]! > 0 && <Box key={r.label} width={`${widths[i]}%`} height={height} backgroundColor={r.color} />)}
+          </Box>
+        )}
+        {(size === 'small' ? [] : rows).map(r =>
+          line(
+            `${r.label}-row`,
+            [
+              <Text color={isPie ? (r.ink ?? r.color) : r.color} key="dot">
+                ●
+              </Text>,
+              <Text dimColor wrap="truncate" key="label">
+                {r.label}
+              </Text>,
+            ],
+            number(r.session),
+            number(r.all),
+          ),
+        )}
+        {sums.map(sum => line(`${sum.label}-sum`, <Text weight="semibold">{sum.label}</Text>, number(sum.session, true), number(sum.all, true)))}
+      </Box>
+    )
+  }
+
+  const tokens = () =>
+    breakdown(
+      'tokens',
+      'Tokens',
+      [
+        { label: 'Input', color: 'success', ink: '#4fa866', session: s.input, all: life.input },
+        { label: 'Output', color: 'claude', ink: '#d1704c', session: s.output, all: life.output },
+        { label: 'Cache read', color: 'suggestion', ink: '#4a8fe0', session: s.cacheRead, all: life.cacheRead },
+        { label: 'Cache write', color: 'merged', ink: '#9270dc', session: s.cacheWrite, all: life.cacheWrite },
+      ],
+      [{ label: 'Total', session: total(s), all: total(life) }],
+    )
+
+  // The languages most written, all time; past five, the rest go together.
+  const code = () => {
+    const names = Object.keys(life.code ?? {}).sort((a, b) => life.code![b]!.added - life.code![a]!.added)
+    if (names.length === 0) {
+      return (
+        <Box flexDirection="column" key="code">
+          {heading('Lines of code')}
+          {caption('None written yet.')}
+        </Box>
+      )
+    }
+    const top = names.length > 6 ? names.slice(0, 5) : names
+    const rest = names.slice(top.length)
+    const added = (of: Code | undefined, which: string[]) => which.reduce((sum, name) => sum + (of?.[name]?.added ?? 0), 0)
+    const rows: Row[] = top.map(name => ({ label: name, color: LANGUAGES[name]?.color ?? '#8c8c8c', session: added(s.code, [name]), all: added(life.code, [name]) }))
+    if (rest.length > 0) rows.push({ label: 'Other', color: 'inactive', ink: '#8c8c8c', session: added(s.code, rest), all: added(life.code, rest) })
+    return breakdown('code', 'Lines of code', rows, [
+      { label: 'Added', session: linesOf(s.code).added, all: linesOf(life.code).added },
+      { label: 'Removed', session: linesOf(s.code).removed, all: linesOf(life.code).removed },
+    ])
+  }
+
+  const costed = Object.keys(life.sessionCosts ?? {}).length
+  const details = () => (
+    <Box flexDirection="column" rowGap={isTerminal ? 0 : 0.5} key="figures">
+      {s.model !== '' && row('Model', modelName(s.model))}
+      {s.startedAt > 0 && row('Started', `${duration(now - s.startedAt)} ago`)}
+      {row('Your messages', `${s.messages} · ${short(life.messages)} all time`)}
+      {row('Claude replies', `${s.replies} · ${short(life.replies)} all time`)}
+      {row('Last reply', `${short(s.lastTurnTokens)} tokens`)}
+      {row('Sessions', short(life.sessions))}
+      {s.costBefore !== undefined && s.replies > 0 && row('Cost per reply', usd(Math.max(0, s.costUsd - s.costBefore) / s.replies))}
+      {costed > 0 && row('Cost per session', usd(life.costUsd / costed))}
+      {life.costSince && row('Costs since', day(life.costSince))}
+      {versionText !== '' && row('Version', versionText)}
+    </Box>
+  )
+  const toggleDetails = async () => {
+    await update($, view, v => ({ ...v, isDetailed: !isDetailed }))
+    await quietly($, () => $.store.set(DETAILS_KEY, !isDetailed))
+  }
+
+  const cost = () => {
+    if (lookOf(set, 'cost').size === 'small') return heading('Cost', `${usd(s.costUsd)} · ${usd(life.costUsd)} all time`)
+    return (
+      <Box flexDirection="column" rowGap={isTerminal ? 0 : 0.5} key="cost">
+        {heading('Cost')}
+        <Box flexDirection="row">
+          {figure(usd(s.costUsd), 'This session')}
+          {figure(usd(life.costUsd), 'All time')}
+        </Box>
+        {caption('Estimate at API rates, not your bill.')}
+      </Box>
+    )
+  }
+  // One column where the pane is docked, and side by side where there is room for two or
+  // more: each is then this wide, shares what is left over, and goes below the others where
+  // it does not fit. The desktop app leaves out what is nested eight deep, as a table's
+  // figures once were, so the pane itself is what holds the columns.
+  const room = e.props.bodyColumns - 2
+  const isWide = room >= 76
+  const abreast = Math.min(4, Math.floor((room + 4) / 40))
+  const width = Math.floor((room - 4 * (abreast - 1)) / abreast) - 1
+  const apart = isTerminal ? 1 : 2
+  const column = (key: string, children: RenderChildren) => (
+    <Box flexDirection="column" rowGap={apart} width={width} flexGrow={1} flexShrink={1} marginBottom={apart} key={key}>
+      {children}
+    </Box>
+  )
+  const limits = [
+    context(),
+    usedUp,
+    s.limits.length === 0 && (
+      <Box flexDirection="column" key="no-limits">
+        {heading('Plan usage')}
+        {caption('No limit reading yet.')}
+      </Box>
+    ),
+    ...s.limits.map(limit),
+  ]
+  const more = [
+    <Box flexDirection="row" key="toggle">
+      <Button key="details" plain dimColor onPress={toggleDetails}>
+        {isDetailed ? 'Hide details' : 'Show details'}
+      </Button>
+    </Box>,
+    isDetailed && details(),
+  ]
+  const top = (
+    <Box flexDirection="row" gap={1} width={isWide ? '100%' : undefined} justifyContent={isCustomizing ? 'flex-start' : 'flex-end'} key="customizing">
+      {isCustomizing ? (
+        <Button key="done" variant="primary" onPress={() => customize(false)}>
+          Done
+        </Button>
+      ) : (
+        <Button key="customize" plain dimColor onPress={() => customize(true)}>
+          Customize
+        </Button>
+      )}
+      {isCustomizing && (
+        <Button key="reset-looks" onPress={() => restyle(() => ({}))}>
+          Reset all
+        </Button>
+      )}
+      {seat === 'line' && (
+        <Button key="dock" plain dimColor onPress={async () => void (await toggle($), await $.ui.open(OPEN))}>
+          Side panel
+        </Button>
+      )}
+      {seat === 'line' && (
+        <Button key="close" plain dimColor onPress={() => toggle($)}>
+          Close
+        </Button>
+      )}
+    </Box>
+  )
+  const settings = isCustomizing && (
+    <Box flexDirection="row" flexWrap="wrap" columnGap={4} rowGap={isTerminal ? 0 : 0.5} width={isWide ? '100%' : undefined} marginBottom={isWide ? apart : 0} key="looks">
+      {controls('context', 'Context')}
+      {s.limits.map(l => controls(l.kind, shortTitle(l.kind)))}
+      {controls('cost', 'Cost', { sizes: ['small', 'medium'], hasShape: false })}
+      {controls('tokens', 'Tokens')}
+      {controls('code', 'Code')}
+      {caption(Svg ? 'The figures stand still until you are done.' : 'The figures stand still until you are done. Circles are drawn in the apps only.')}
+    </Box>
+  )
+
+  if (!isWide)
+    return (
+      <Box flexDirection="column" paddingX={1} rowGap={apart}>
+        {[top, settings, ...limits, balance(), cost(), tokens(), code(), ...more]}
+      </Box>
+    )
+
+  // The empty ones at the end keep a last column from stretching over the whole width.
+  return (
+    <Box flexDirection="row" flexWrap="wrap" paddingX={1} columnGap={4} rowGap={isTerminal ? 0 : 1}>
+      {[
+        top,
+        settings,
+        column('limits', limits),
+        column('money', [balance(), cost()]),
+        // Two abreast, the tables stand side by side rather than in one tall column.
+        ...(abreast === 2 ? [column('tokens-only', [tokens()]), column('code-only', [code()])] : [column('counts', [tokens(), code()])]),
+        column('details', more),
+        ...[1, 2, 3].map(n => <Box width={width} flexGrow={1} flexShrink={1} key={`room-${n}`} />),
+      ]}
+    </Box>
+  )
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const result = await next(e)
@@ -756,13 +1285,19 @@ export const register: Register = on => {
     return result
   })
 
-  // Opens the pane by itself only where it docks beside the conversation. Elsewhere (a
-  // terminal without the fullscreen layout, tmux by default) it would take rows from the
-  // prompt at every start, so there it waits for /usage-dial. The site above the prompt is
-  // always drawn, and is where the layout is told; nothing of ours is drawn in it. A remote
-  // surface may not say, and is left to place the pane as it can.
+  // The desktop app puts any pane of a mod under a tab of its own, marked as a plugin's. So
+  // there it is a line above the message box, which opens into everything in its place.
+  // Elsewhere the pane opens by itself, but only where it docks beside the conversation. A
+  // terminal without the fullscreen layout (tmux by default) would lose rows of the prompt to
+  // it at every start, so there it waits for /usage-dial. The site above the prompt is always
+  // drawn, and is where the layout is told. A remote surface may not say, and is left to place
+  // the pane as it can.
   let isOffered = false
-  on('ui.render', { component: 'AbovePrompt' }, ($, e, next) => {
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (e.surface === 'desktop') {
+      hasLine = true
+      return e.props.hasSurvey || e.props.isCollapsed ? next(e) : draw($, e)
+    }
     const isDocking = e.viewport?.isFullscreen
     if (!isOffered && (e.surface === 'terminal' ? isDocking === true : isDocking !== false)) {
       isOffered = true
@@ -827,6 +1362,10 @@ export const register: Register = on => {
     let note: string
     await quietly($, () => show($, 'person'))
     try {
+      if (hasLine && (await $.session.surfaces()).includes('desktop')) {
+        await toggle($)
+        return {}
+      }
       const opened = await $.ui.open(OPEN)
       // The pane is the answer; the chat stays as it was.
       if (opened.isPlaced) return {}
@@ -930,6 +1469,11 @@ export const register: Register = on => {
     scrolledAt = await $.clock.now()
     return next(e)
   }).catch(($, e, next) => next(e))
+  on('ui.scroll', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (e.by === 0) return {}
+    scrolledAt = await $.clock.now()
+    return next(e)
+  }).catch(($, e, next) => next(e))
 
   // The countdowns tell that they run, and take the place of the plain words then. Where they
   // cannot run, the words stay and count the seconds themselves.
@@ -951,483 +1495,5 @@ export const register: Register = on => {
 
   // Drawn as Claude's own Usage page is: plain headings, dim captions, blue bars, and
   // color otherwise kept for what needs a look.
-  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button, Input, Link } = $.ui.resolve(e)
-    const Svg = e.surface === 'terminal' ? undefined : $.ui.resolve(e).Svg
-    const Client = e.surface === 'terminal' || e.surface === 'desktop' ? $.ui.resolve(e).Client : undefined
-    const isTerminal = e.surface === 'terminal'
-    const { isDetailed, isEditing, isCustomizing, problem, countdown } = await read($, view)
-    const set = await read($, looks)
-    const figures = await read($, shown)
-    const kept = figures?.live ?? NOTHING_YET
-    const s = soFar(kept, kept)
-    const life = soFar(figures?.lifetime ?? NO_TOTALS, kept)
-    const wallet = figures?.credits ?? null
-    const now = figures?.now ?? 0
-
-    const row = (label: string, value: string) => (
-      <Box flexDirection="row" justifyContent="space-between" gap={1}>
-        <Text dimColor>{label}</Text>
-        <Text tabular>{value}</Text>
-      </Box>
-    )
-    const heading = (title: string, value?: string, color?: string) => (
-      <Box flexDirection="row" justifyContent="space-between" gap={1}>
-        <Text weight="semibold">{title}</Text>
-        {value !== undefined && (
-          <Text tabular color={color}>
-            {value}
-          </Text>
-        )}
-      </Box>
-    )
-    const caption = (text: string, color?: string, wrap: 'wrap' | 'truncate' = 'wrap') => (
-      <Text size="caption" dimColor={color === undefined} color={color} wrap={wrap} tabular>
-        {text}
-      </Text>
-    )
-    const bar = (percent: number, size?: Required<Look>['size']) => {
-      const filled = Math.round(Math.max(0, Math.min(100, percent)))
-      const { height, track, fill } = barStyle(percent, isTerminal, size)
-      return (
-        <Box flexGrow={1} height={height} backgroundColor={track}>
-          {filled > 0 && <Box width={`${filled}%`} height={height} backgroundColor={fill} />}
-        </Box>
-      )
-    }
-    const usedUp = isUsedUp(s.limits, now) && (
-      <Text color="warning">{wallet ? '● Paying from usage credits now' : '● Plan limit used up'}</Text>
-    )
-
-    // Above the prompt, and as the desktop app's small widget, there is room for a few
-    // rows: what is worth a glance, with the rest in /usage-dial's text.
-    if (e.props.placement === 'inline' || e.props.placement === 'widget') {
-      const until = (l: Limit) => {
-        const ms = l.resetsAt ? new Date(l.resetsAt).getTime() - now : NaN
-        return ms > 0 ? duration(ms) : ''
-      }
-      const gauges = [
-        { id: 'context', name: 'Context', percent: s.contextPercent, note: '', isShort: false },
-        ...s.limits.map(l => ({ id: l.kind, name: shortTitle(l.kind), percent: l.percentUsed as number | undefined, note: until(l), isShort: pace(l, now)?.isShort === true })),
-      ]
-      const { added, removed } = linesOf(s.code)
-      // Circles side by side, unless every widget was turned into a bar.
-      const isRound = Svg && gauges.some(({ id }) => lookOf(set, id).shape === 'ring')
-      return (
-        <Box flexDirection="column" paddingX={1} rowGap={isTerminal ? 0 : 0.5}>
-          {isRound ? (
-            <Box flexDirection="row" flexWrap="wrap" justifyContent="space-around" columnGap={2} rowGap={1} marginBottom={0.5}>
-              {gauges.map(({ id, name, percent, note, isShort }) => (
-                <Box flexDirection="column" alignItems="center" key={id}>
-                  <Svg source={ringSvg(percent ?? 0)} alt={percent === undefined ? `${name}: no reply yet` : `${name} ${percent}% used`} width={48} height={48} />
-                  <Text weight="semibold" tabular color={isShort ? 'warning' : undefined}>
-                    {percent === undefined ? '–' : `${percent}%`}
-                  </Text>
-                  {caption(name)}
-                  {note !== '' && caption(note)}
-                </Box>
-              ))}
-            </Box>
-          ) : (
-            gauges.map(({ id, name, percent, note }) => (
-              <Box flexDirection="row" alignItems="center" gap={1} key={id}>
-                <Box width={8}>
-                  <Text dimColor>{name}</Text>
-                </Box>
-                {bar(percent ?? 0)}
-                <Text tabular>{percent === undefined ? 'no reply yet' : [`${percent}%`, note].filter(Boolean).join(' · ')}</Text>
-              </Box>
-            ))
-          )}
-          {usedUp}
-          {isTerminal ? row('Cost (est.)', `${usd(s.costUsd)} · ${usd(life.costUsd)} all time`) : row('Cost (est.)', usd(s.costUsd))}
-          {!isTerminal && row('All time', usd(life.costUsd))}
-          {wallet && row('Credits (est.)', usd(creditsLeft(wallet)))}
-          {!isTerminal && added + removed > 0 && row('Lines of code', `+${added} −${removed}`)}
-        </Box>
-      )
-    }
-
-    // A press changes what is drawn at once, then what is saved for the next session.
-    const restyle = async (next: (old: Looks) => Looks) => {
-      customizedAt = await $.clock.now()
-      await update($, looks, next)
-      await quietly($, () => change<Looks>($, LOOKS_KEY, old => next(old ?? {})))
-    }
-    const resize = (id: string, sizes: readonly Required<Look>['size'][], by: 1 | -1) =>
-      restyle(old => {
-        const look = lookOf(old, id)
-        const at = Math.max(0, Math.min(sizes.length - 1, sizes.indexOf(look.size) + by))
-        return { ...old, [id]: { ...look, size: sizes[at]! } }
-      })
-    const reshape = (id: string) =>
-      restyle(old => {
-        const look = lookOf(old, id)
-        return { ...old, [id]: { ...look, shape: look.shape === 'ring' ? 'bar' : 'ring' } }
-      })
-
-    const customize = async (isOn: boolean) => {
-      customizedAt = await $.clock.now()
-      await update($, view, v => ({ ...v, isCustomizing: isOn }))
-      if (!isOn) await show($, 'person')
-    }
-    // The controls of all widgets, in one place above them, where no change moves them.
-    const controls = (id: string, name: string, { sizes = SIZES as readonly Required<Look>['size'][], hasShape = true } = {}) => {
-      const { size, shape } = lookOf(set, id)
-      return (
-        <Box flexDirection="row" alignItems="center" gap={1} width={34} flexShrink={1} key={`look-${id}`}>
-          <Box width={8} flexShrink={0}>
-            <Text wrap="truncate">{name}</Text>
-          </Box>
-          <Button key={`smaller-${id}`} label="Smaller" dimColor={size === sizes[0]} onPress={() => resize(id, sizes, -1)}>
-            −
-          </Button>
-          <Button key={`larger-${id}`} label="Larger" dimColor={size === sizes[sizes.length - 1]} onPress={() => resize(id, sizes, 1)}>
-            +
-          </Button>
-          {Svg && hasShape && (
-            <Button key={`shape-${id}`} onPress={() => reshape(id)}>
-              {shape === 'ring' ? 'Bar' : 'Circle'}
-            </Button>
-          )}
-          {!Svg && caption(size)}
-        </Box>
-      )
-    }
-
-    // How full something is: a bar under its name, or a ring beside it. Small leaves out
-    // the captions, but not a warning.
-    // The notes keep to one line each, so that none pushes what is below it up and down.
-    const gauge = (id: string, title: string, percent: number, notes: { text: string; color?: string; until?: number }[]) => {
-      const { size, shape } = lookOf(set, id)
-      const value = `${percent}%`
-      const said = notes.filter(note => note.text !== '')
-      const color = size === 'small' ? said.find(note => note.color)?.color : undefined
-      const words = (note: (typeof said)[number]) => caption(note.text, note.color, 'truncate')
-      const shownNotes = (size === 'small' ? [] : said).map(note =>
-        Client && note.until !== undefined && countdown !== 'failed' ? (
-          <Box flexDirection="row" key="until">
-            {countdown !== 'running' && words(note)}
-            <Client key={`until-${id}`} module="./countdown.tsx" props={{ at: note.until, isQuiet: countdown !== 'running' }} />
-          </Box>
-        ) : (
-          words(note)
-        ),
-      )
-      // There is no room to say that a week is for all models; one for a single model says so.
-      const name = title.replace(' (all models)', '')
-      if (Svg && shape === 'ring') {
-        const width = RING_WIDTH[size]
-        return (
-          <Box flexDirection="row" alignItems="center" gap={2} key={id}>
-            <Svg source={ringSvg(percent)} alt={`${title} ${value} used`} width={width} height={width} />
-            <Box flexDirection="column" flexGrow={1} flexShrink={1}>
-              {size === 'small' ? heading(name, value, color) : <Text weight="semibold">{name}</Text>}
-              {size !== 'small' && (
-                <Text size="title" weight="semibold" tabular>
-                  {value}
-                </Text>
-              )}
-              {shownNotes}
-            </Box>
-          </Box>
-        )
-      }
-      return (
-        <Box flexDirection="column" rowGap={isTerminal ? 0 : 0.5} key={id}>
-          {heading(name, value, color)}
-          {bar(percent, size)}
-          {shownNotes.length > 0 && (
-            <Box flexDirection="row" justifyContent="space-between" gap={1}>
-              {shownNotes}
-            </Box>
-          )}
-        </Box>
-      )
-    }
-
-    const context = () => {
-      if (s.contextPercent === undefined) {
-        return (
-          <Box flexDirection="column" key="context">
-            {heading('Context window')}
-            {caption('Waiting for the first reply.')}
-          </Box>
-        )
-      }
-      const used = `${short(s.contextTokens ?? 0)} of ${short(s.contextWindow)} tokens`
-      const left = `${short(Math.max(0, s.contextWindow - (s.contextTokens ?? 0)))} left`
-      return gauge('context', 'Context window', s.contextPercent, [{ text: isTerminal ? `${used} · ${left}` : used }])
-    }
-
-    const limit = (l: Limit) => {
-      const going = pace(l, now)
-      return gauge(l.kind, limitTitle(l.kind), l.percentUsed, [
-        { text: l.resetsAt ? shortReset(l.resetsAt, now, countdown === 'failed') : '', until: untilReset(l, now) },
-        { text: going?.text ?? '', color: going?.isShort ? 'warning' : undefined },
-      ])
-    }
-
-    const edit = (isOpen: boolean) => update($, view, v => ({ ...v, isEditing: isOpen, problem: undefined }))
-    const type = async (text: string) => {
-      typedAt = text === '' ? -Infinity : await $.clock.now()
-    }
-    const save = async (text: string) => {
-      let wrong: string | undefined
-      try {
-        if (!(await setBalance($, text))) wrong = 'Type an amount, such as 12.78.'
-      } catch (error) {
-        wrong = `Not saved: ${error instanceof Error ? error.message : String(error)}`
-      }
-      if (wrong) await update($, view, v => ({ ...v, problem: wrong }))
-    }
-    // The link opens Claude's own page with the figure; the field to type it in waits beneath.
-    const field = (link: string) => (
-      <Box flexDirection="column" rowGap={isTerminal ? 0 : 0.5}>
-        <Text>
-          <Link href={USAGE_PAGE}>{link}</Link>
-        </Text>
-        <Input key="balance" placeholder="12.78" submitLabel="save" onInput={text => type(text)} onSubmit={text => save(text)} />
-        {caption(problem ?? 'Type your current balance, then Enter.', problem && 'error')}
-      </Box>
-    )
-    const balance = () => (
-      <Box flexDirection="column" rowGap={isTerminal ? 0 : 0.5} key="credits">
-        {heading('Usage credits', wallet ? usd(creditsLeft(wallet)) : undefined)}
-        {!wallet && field('Add balance ↗')}
-        {wallet && caption(`Estimate · ${usd(wallet.spentUsd)} spent since ${day(wallet.setAt).replace(/,.*/, '')}`)}
-        {wallet && isEditing && field('See your balance ↗')}
-        {wallet && (
-          <Box flexDirection="row">
-            <Button key={isEditing ? 'cancel-balance' : 'edit-balance'} onPress={() => edit(!isEditing)}>
-              {isEditing ? 'Cancel' : 'Update balance'}
-            </Button>
-          </Box>
-        )}
-      </Box>
-    )
-
-    const figure = (value: string, label: string) => (
-      <Box flexDirection="column" width="50%">
-        <Text size="title" weight="semibold" tabular>
-          {value}
-        </Text>
-        {caption(label)}
-      </Box>
-    )
-
-    // What makes up a figure: a bar in colors, and a table whose dots are the bar's key.
-    // `ink` is the color in a drawing, which cannot use the theme's.
-    type Row = { label: string; color: string; ink?: string; session: number; all: number }
-    const line = (key: string, label: RenderChildren, session: RenderChildren, all: RenderChildren) => (
-      <Box flexDirection="row" key={key}>
-        <Box flexDirection="row" flexGrow={1} flexShrink={1} gap={1}>
-          {label}
-        </Box>
-        {[session, all].map((value, i) => (
-          <Box width={isTerminal ? 10 : 7} flexShrink={0} justifyContent="flex-end" key={`${key}-${i}`}>
-            {value}
-          </Box>
-        ))}
-      </Box>
-    )
-    const breakdown = (id: string, title: string, rows: Row[], sums: Omit<Row, 'color'>[]) => {
-      const { size, shape } = lookOf(set, id)
-      const isPie = Svg !== undefined && shape === 'ring'
-      const { height, track } = barStyle(0, isTerminal, size)
-      const widths = shares(rows.map(r => (rows.some(one => one.session > 0) ? r.session : r.all)))
-      const number = (n: number, isSum = false) => (
-        <Text weight={isSum ? 'semibold' : undefined} tabular>
-          {short(n)}
-        </Text>
-      )
-      return (
-        <Box flexDirection="column" rowGap={isTerminal ? 0 : 0.5} key={id}>
-          {line('title', <Text weight="semibold">{title}</Text>, caption('Session'), caption('All time'))}
-          {Svg && isPie ? (
-            <Box flexDirection="row" justifyContent="center" marginY={0.5} key="shares">
-              <Svg
-                source={pieSvg(rows.map((r, i) => ({ color: r.ink ?? r.color, percent: widths[i]! })))}
-                alt={`${title}: ${rows.map((r, i) => `${r.label} ${widths[i]}%`).join(', ')}`}
-                width={PIE_WIDTH[size]}
-                height={PIE_WIDTH[size]}
-              />
-            </Box>
-          ) : (
-            <Box flexDirection="row" height={height} backgroundColor={track} marginBottom={isTerminal ? 0 : 0.5} key="shares">
-              {rows.map((r, i) => widths[i]! > 0 && <Box key={r.label} width={`${widths[i]}%`} height={height} backgroundColor={r.color} />)}
-            </Box>
-          )}
-          {(size === 'small' ? [] : rows).map(r =>
-            line(
-              `${r.label}-row`,
-              [
-                <Text color={isPie ? (r.ink ?? r.color) : r.color} key="dot">
-                  ●
-                </Text>,
-                <Text dimColor wrap="truncate" key="label">
-                  {r.label}
-                </Text>,
-              ],
-              number(r.session),
-              number(r.all),
-            ),
-          )}
-          {sums.map(sum => line(`${sum.label}-sum`, <Text weight="semibold">{sum.label}</Text>, number(sum.session, true), number(sum.all, true)))}
-        </Box>
-      )
-    }
-
-    const tokens = () =>
-      breakdown(
-        'tokens',
-        'Tokens',
-        [
-          { label: 'Input', color: 'success', ink: '#4fa866', session: s.input, all: life.input },
-          { label: 'Output', color: 'claude', ink: '#d1704c', session: s.output, all: life.output },
-          { label: 'Cache read', color: 'suggestion', ink: '#4a8fe0', session: s.cacheRead, all: life.cacheRead },
-          { label: 'Cache write', color: 'merged', ink: '#9270dc', session: s.cacheWrite, all: life.cacheWrite },
-        ],
-        [{ label: 'Total', session: total(s), all: total(life) }],
-      )
-
-    // The languages most written, all time; past five, the rest go together.
-    const code = () => {
-      const names = Object.keys(life.code ?? {}).sort((a, b) => life.code![b]!.added - life.code![a]!.added)
-      if (names.length === 0) {
-        return (
-          <Box flexDirection="column" key="code">
-            {heading('Lines of code')}
-            {caption('None written yet.')}
-          </Box>
-        )
-      }
-      const top = names.length > 6 ? names.slice(0, 5) : names
-      const rest = names.slice(top.length)
-      const added = (of: Code | undefined, which: string[]) => which.reduce((sum, name) => sum + (of?.[name]?.added ?? 0), 0)
-      const rows: Row[] = top.map(name => ({ label: name, color: LANGUAGES[name]?.color ?? '#8c8c8c', session: added(s.code, [name]), all: added(life.code, [name]) }))
-      if (rest.length > 0) rows.push({ label: 'Other', color: 'inactive', ink: '#8c8c8c', session: added(s.code, rest), all: added(life.code, rest) })
-      return breakdown('code', 'Lines of code', rows, [
-        { label: 'Added', session: linesOf(s.code).added, all: linesOf(life.code).added },
-        { label: 'Removed', session: linesOf(s.code).removed, all: linesOf(life.code).removed },
-      ])
-    }
-
-    const costed = Object.keys(life.sessionCosts ?? {}).length
-    const details = () => (
-      <Box flexDirection="column" rowGap={isTerminal ? 0 : 0.5} key="figures">
-        {s.model !== '' && row('Model', modelName(s.model))}
-        {s.startedAt > 0 && row('Started', `${duration(now - s.startedAt)} ago`)}
-        {row('Your messages', `${s.messages} · ${short(life.messages)} all time`)}
-        {row('Claude replies', `${s.replies} · ${short(life.replies)} all time`)}
-        {row('Last reply', `${short(s.lastTurnTokens)} tokens`)}
-        {row('Sessions', short(life.sessions))}
-        {s.costBefore !== undefined && s.replies > 0 && row('Cost per reply', usd(Math.max(0, s.costUsd - s.costBefore) / s.replies))}
-        {costed > 0 && row('Cost per session', usd(life.costUsd / costed))}
-        {life.costSince && row('Costs since', day(life.costSince))}
-        {versionText !== '' && row('Version', versionText)}
-      </Box>
-    )
-    const toggle = async () => {
-      await update($, view, v => ({ ...v, isDetailed: !isDetailed }))
-      await quietly($, () => $.store.set(DETAILS_KEY, !isDetailed))
-    }
-
-    const cost = () => {
-      if (lookOf(set, 'cost').size === 'small') return heading('Cost', `${usd(s.costUsd)} · ${usd(life.costUsd)} all time`)
-      return (
-        <Box flexDirection="column" rowGap={isTerminal ? 0 : 0.5} key="cost">
-          {heading('Cost')}
-          <Box flexDirection="row">
-            {figure(usd(s.costUsd), 'This session')}
-            {figure(usd(life.costUsd), 'All time')}
-          </Box>
-          {caption('Estimate at API rates, not your bill.')}
-        </Box>
-      )
-    }
-    // One column where the pane is docked, and side by side where there is room for two or
-    // more: each is then this wide, shares what is left over, and goes below the others where
-    // it does not fit. The desktop app leaves out what is nested eight deep, as a table's
-    // figures once were, so the pane itself is what holds the columns.
-    const room = e.props.bodyColumns - 2
-    const isWide = room >= 76
-    const abreast = Math.min(4, Math.floor((room + 4) / 40))
-    const width = Math.floor((room - 4 * (abreast - 1)) / abreast) - 1
-    const apart = isTerminal ? 1 : 2
-    const column = (key: string, children: RenderChildren) => (
-      <Box flexDirection="column" rowGap={apart} width={width} flexGrow={1} flexShrink={1} marginBottom={apart} key={key}>
-        {children}
-      </Box>
-    )
-    const limits = [
-      context(),
-      usedUp,
-      s.limits.length === 0 && (
-        <Box flexDirection="column" key="no-limits">
-          {heading('Plan usage')}
-          {caption('No limit reading yet.')}
-        </Box>
-      ),
-      ...s.limits.map(limit),
-    ]
-    const more = [
-      <Box flexDirection="row" key="toggle">
-        <Button key="details" plain dimColor onPress={toggle}>
-          {isDetailed ? 'Hide details' : 'Show details'}
-        </Button>
-      </Box>,
-      isDetailed && details(),
-    ]
-    const top = (
-      <Box flexDirection="row" gap={1} width={isWide ? '100%' : undefined} justifyContent={isCustomizing ? 'flex-start' : 'flex-end'} key="customizing">
-        {isCustomizing ? (
-          <Button key="done" variant="primary" onPress={() => customize(false)}>
-            Done
-          </Button>
-        ) : (
-          <Button key="customize" plain dimColor onPress={() => customize(true)}>
-            Customize
-          </Button>
-        )}
-        {isCustomizing && (
-          <Button key="reset-looks" onPress={() => restyle(() => ({}))}>
-            Reset all
-          </Button>
-        )}
-      </Box>
-    )
-    const settings = isCustomizing && (
-      <Box flexDirection="row" flexWrap="wrap" columnGap={4} rowGap={isTerminal ? 0 : 0.5} width={isWide ? '100%' : undefined} marginBottom={isWide ? apart : 0} key="looks">
-        {controls('context', 'Context')}
-        {s.limits.map(l => controls(l.kind, shortTitle(l.kind)))}
-        {controls('cost', 'Cost', { sizes: ['small', 'medium'], hasShape: false })}
-        {controls('tokens', 'Tokens')}
-        {controls('code', 'Code')}
-        {caption(Svg ? 'The figures stand still until you are done.' : 'The figures stand still until you are done. Circles are drawn in the apps only.')}
-      </Box>
-    )
-
-    if (!isWide)
-      return (
-        <Box flexDirection="column" paddingX={1} rowGap={apart}>
-          {[top, settings, ...limits, balance(), cost(), tokens(), code(), ...more]}
-        </Box>
-      )
-
-    // The empty ones at the end keep a last column from stretching over the whole width.
-    return (
-      <Box flexDirection="row" flexWrap="wrap" paddingX={1} columnGap={4} rowGap={isTerminal ? 0 : 1}>
-        {[
-          top,
-          settings,
-          column('limits', limits),
-          column('money', [balance(), cost()]),
-          column('counts', [tokens(), code()]),
-          column('details', more),
-          ...[1, 2, 3].map(n => <Box width={width} flexGrow={1} flexShrink={1} key={`room-${n}`} />),
-        ]}
-      </Box>
-    )
-  })
+  on('ui.render', { component: 'Pane', requestId: PANE }, ($, e) => draw($, e))
 }

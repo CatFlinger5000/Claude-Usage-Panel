@@ -55,6 +55,8 @@ export type Credits = {
 
 /** What the person has opened in the pane. */
 export type View = {
+  /** Whether everything shows above the message box, in place of the one line. The desktop app only. */
+  isOpen?: boolean
   isDetailed: boolean
   /** Whether the field for the credit balance shows, and what was wrong with the last text in it. */
   isEditing: boolean
