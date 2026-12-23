@@ -942,7 +942,7 @@ export const register: Register = on => {
   })
   on('ui.fault', async ($, e, next) => {
     await quietly($, async () => {
-      await $.ui.log(`countdown (${e.surface}, ${e.phase}): ${e.reason}`)
+      await $.ui.log(`countdown (${e.surface}, ${e.phase}): ${e.reason}`, { to: 'debug' })
       await update($, view, (v): View => ({ ...v, countdown: 'failed' }))
     })
 
