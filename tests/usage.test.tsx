@@ -909,7 +909,7 @@ test('in the desktop app it is a line above the message box, which opens into ev
   const texts = async () => (await ui.findAll({ type: 'Text' })).map(found => found.text)
 
   // The page says that it is about the code too, where there is room to.
-  expect(JSON.stringify(await ui.drawn())).toContain('"Usage & code"')
+  expect(JSON.stringify(await ui.drawn())).toContain('"Usage & Code"')
 
   // No pane, so no tab.
   expect(it.opened).toBe(0)

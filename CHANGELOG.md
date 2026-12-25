@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.0
+
+New:
+
+- **New chat** carries on in a fresh chat, so that each message uses less. Claude sums this one up, it is cleared, and the summary goes in as the first message. The button is in the line above the message box and on the usage page, and turns green after 25 of your messages. `/handoff` does the same.
+
+Changes:
+
+- The **Usage & code** page is now called **Usage & Code**.
+- In a narrow window the line leaves out its circles first, and keeps the cost and the time until a limit resets for longer.
+
 ## 0.7.2
 
 New:

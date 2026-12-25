@@ -1,8 +1,8 @@
 {
   "name": "info-plus",
   "displayName": "Info+ for Claude",
-  "version": "0.7.2",
-  "description": "Your Claude usage and your saved prompts, in one line above the message box: limits, cost, tokens and lines of code, and the prompts you type again and again",
+  "version": "0.8.0",
+  "description": "Your Claude usage and your saved prompts, in one line above the message box: limits, cost, tokens and lines of code, the prompts you type again and again, and a new chat when this one gets long",
   "author": {
     "name": "Liminality Visions",
     "url": "https://github.com/Liminality-Visions"

@@ -137,7 +137,7 @@ export function look($: EngineInterface, e: Site) {
 }
 
 /** What the two pages are called. */
-export const PAGE_NAMES = { usage: 'Usage & code', prompts: 'Prompts' } as const
+export const PAGE_NAMES = { usage: 'Usage & Code', prompts: 'Prompts' } as const
 
 /** The row at the top of a page: the two pages by name, and what can be done with this one. */
 export function header(

@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { BuiltinToolResults, EngineInterface, PromptOrigin, Register, RenderChildren, RenderElement, RenderInput, SessionUsage, TurnUsage } from 'claude-code'
 
 import type { Code, Credits, Lifetime, Limit, Lines, Live, Look, Looks, Page, Project, SessionCounts, Shown, Tokens, View } from '../types'
+import { cancelHandoff, chatBegan, chatChanged, chatEnded, getHandoff, isLongChat, startHandoff } from './handoff'
 import { LANGUAGES, languageOf } from './languages'
 import { PAGE_NAMES, PANE, TITLE, barStyle, getPlace, hasLine, header, isPaneShown, look, openPage, sawLine, setPlace, shares } from './place'
 import type { Site } from './place'
@@ -23,6 +24,9 @@ const LOOKS_KEY = 'looks'
 
 // How many sessions' own counts are kept, for when one is resumed.
 const KEPT_SESSIONS = 100
+
+// The command that does what the New chat button does.
+const HANDOFF = 'handoff'
 
 const USAGE = 'Usage: /info, /info credits, or /info <balance> (for example 12.78)'
 
@@ -750,7 +754,10 @@ type LinePlan = { gauges: 'all' | 'limits' | 'fullest' | 'none'; hasNotes?: bool
 const LINE_PLANS: LinePlan[] = [
   { gauges: 'all', hasNotes: true, hasCost: true, hasRings: true },
   { gauges: 'all', hasNotes: true, hasCost: true, isRounded: true, hasRings: true },
+  { gauges: 'all', hasNotes: true, hasCost: true },
+  { gauges: 'all', hasNotes: true, hasCost: true, isRounded: true },
   { gauges: 'all', hasCost: true, hasRings: true },
+  { gauges: 'all', hasCost: true },
   { gauges: 'all', hasRings: true },
   { gauges: 'all' },
   { gauges: 'all', isTight: true },
@@ -763,6 +770,8 @@ const LINE_PLANS: LinePlan[] = [
 
 // About how many of the app's columns a button takes: its words, and the room it puts around them.
 const buttonWidth = (label: string): number => label.length * 1.05 + 1.7
+
+const SUMMARIZING = 'Summarizing…'
 
 async function drawUsage($: EngineInterface, e: Site, isOpen: boolean, repeat?: RenderElement, repeating?: Running) {
   const { Box, Text, Button, Input, Link, heading, caption, isTerminal, isWide, abreast, width, apart, flush } = look($, e)
@@ -807,6 +816,40 @@ async function drawUsage($: EngineInterface, e: Site, isOpen: boolean, repeat?: 
     ...s.limits.map(l => ({ id: l.kind, name: shortTitle(l.kind), percent: l.percentUsed as number | undefined, note: until(l), isShort: pace(l, now)?.isShort === true })),
   ]
 
+  // A new chat that carries on from this one: quiet until the chat is long, then green. The dot
+  // stands beside the button, where every surface draws it in its color; an app leaves room
+  // around the button's words by itself.
+  const isMoving = (await getHandoff($)) !== null
+  const hasChat = isMoving || s.contextTokens !== undefined
+  const isLong = isLongChat(s.messages)
+  const newChat = hasChat && (
+    <Box flexDirection="row" alignItems="center" columnGap={isMoving || isTerminal ? 1 : 0} flexShrink={0} key="new-chat">
+      {isMoving ? caption(SUMMARIZING) : isLong && <Text color="success">●</Text>}
+      {isMoving ? (
+        <Button key="handoff-cancel" label="Cancel" plain onPress={() => cancelHandoff($)} />
+      ) : (
+        <Button
+          key="handoff"
+          label="New chat"
+          plain
+          dimColor={!isLong}
+          onPress={async () => {
+            const problem = await startHandoff($)
+            if (problem !== undefined) $.ui.toast(problem)
+          }}
+        >
+          {isLong ? (
+            <Text color="success" weight="semibold">
+              New chat
+            </Text>
+          ) : (
+            'New chat'
+          )}
+        </Button>
+      )}
+    </Box>
+  )
+
   // One quiet line, as the app's own notes about a conversation are. A prompt that repeats is
   // told in it too: a row that comes and goes would move everything around it.
   if (e.component !== 'Pane' && !isOpen) {
@@ -824,6 +867,8 @@ async function drawUsage($: EngineInterface, e: Site, isOpen: boolean, repeat?: 
       gauges
         .filter(({ id }) => some === 'all' || (some === 'limits' && id !== 'context') || (some === 'fullest' && id === fullest?.id))
         .map(gauge => ({ ...gauge, text: [`${gauge.name} ${gauge.percent === undefined ? '–' : `${gauge.percent}%`}`, hasNotes && (gauge.id !== 'seven_day' || gauge.isShort) ? gauge.note : ''].filter(Boolean).join(' · ') }))
+    // With the space after it, as it stands right beside the two pages' names.
+    const chatWidth = !hasChat ? 0 : isMoving ? SUMMARIZING.length + 2 + buttonWidth('Cancel') : (isLong ? 1 : 0) + buttonWidth('New chat') + 1
     // What does not fit is left out from the least needed on, never wrapped or cut.
     const plan =
       LINE_PLANS.find(one => {
@@ -831,7 +876,7 @@ async function drawUsage($: EngineInterface, e: Site, isOpen: boolean, repeat?: 
           ...told(one).map(({ text }) => text.length + (one.hasRings ? 3.2 : 0)),
           ...(one.hasCost ? [cost(one).length] : []),
           ...(repeating ? [shorten(repeating.name, nameRoom(one)).length + far(one).length + 4, buttonWidth(one.isTight ? 'Stop' : 'Stop repeating')] : []),
-          buttonWidth(usageName(one)) + 1 + buttonWidth(PAGE_NAMES.prompts),
+          (one.isTiny ? 0 : chatWidth) + buttonWidth(usageName(one)) + 1 + buttonWidth(PAGE_NAMES.prompts),
         ]
         return parts.reduce((sum, width) => sum + width + 2.3, 2) <= bodyColumns
       }) ?? LINE_PLANS.at(-1)!
@@ -865,6 +910,7 @@ async function drawUsage($: EngineInterface, e: Site, isOpen: boolean, repeat?: 
         <Box flexGrow={1} />
         {plan.hasCost && caption(cost(plan))}
         <Box flexDirection="row" alignItems="center" columnGap={1} flexShrink={0} marginRight={flush} key="open">
+          {!plan.isTiny && newChat}
           {open('usage', usageName(plan))}
           {open('prompts', PAGE_NAMES.prompts)}
         </Box>
@@ -1232,8 +1278,15 @@ async function drawUsage($: EngineInterface, e: Site, isOpen: boolean, repeat?: 
       {children}
     </Box>
   )
+  const chat = newChat && (
+    <Box flexDirection="row" alignItems="center" justifyContent="space-between" gap={1} marginRight={flush} key="chat">
+      {caption(`${s.messages} ${s.messages === 1 ? 'message' : 'messages'}${isLong ? ': a new chat uses less' : ' in this chat'}`)}
+      {newChat}
+    </Box>
+  )
   const limits = [
     context(),
+    chat,
     usedUp,
     s.limits.length === 0 && (
       <Box flexDirection="column" key="no-limits">
@@ -1333,9 +1386,13 @@ export const register: Register = on => {
         immediate: true,
       }),
     )
+    // While Claude is working too, to be told to wait. One of the person's own stays theirs.
+    await quietly($, () => addCommands($, [{ name: HANDOFF, description: 'Have Claude sum this chat up, and carry on in a new one with that', immediate: true }]))
     await quietly($, () => openSession($))
     setInteractive(e.isInteractive)
     await quietly($, () => startClean($))
+    // One that was being written when the mod was loaded anew has nobody left to finish it.
+    await quietly($, () => cancelHandoff($))
     await quietly($, async () => {
       await addCommands($, COMMANDS)
       await loadProject($)
@@ -1392,6 +1449,7 @@ export const register: Register = on => {
   // come ahead of, and other hosts raise SessionStart alone. The second finds nothing to do.
   on('classic.SessionStart', { source: ['clear', 'resume', 'fork'] }, async ($, e, next) => {
     const result = await next(e)
+    chatChanged($, e.source === 'clear')
     await quietly($, () => sync($))
     await quietly($, async () => {
       await loadProject($)
@@ -1460,6 +1518,15 @@ export const register: Register = on => {
 
     // Without a pane the figures come as text: a -p run, for one, draws none.
     return answer(`${await summary($)}\n\n${note} (Info+ ${await version($)})`)
+  })
+
+  on('command.run', { command: HANDOFF }, async ($, e, next) => {
+    if (!isOwnCommand(e.command)) return next(e)
+    try {
+      return say((await startHandoff($)) ?? 'Claude is summing this chat up. The new one starts as soon as it is done.')
+    } catch (error) {
+      return say(`That did not work: ${reason(error)}`)
+    }
   })
 
   // One of those another plugin has under the same name is left to it.
@@ -1568,19 +1635,24 @@ export const register: Register = on => {
 
   on('turn.start', async ($, e, next) => {
     const result = await next(e)
-    if (!e.agentId) await quietly($, () => turnBegan($))
+    if (!e.agentId) {
+      await quietly($, () => turnBegan($))
+      await quietly($, () => chatBegan($, e.turnId))
+    }
 
     return result
   })
 
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
-    if (!e.agentId)
+    if (!e.agentId) {
+      await quietly($, () => chatEnded($, e.turnId))
       await quietly($, async () => {
         const rest = await turnEnded($, e.reason, e.turnId)
         // Right when it is due. The tick above still sends what can't go by then.
         if (rest !== undefined) $.clock.after(rest, () => void quietly($, () => sendDue($, () => nearLimit($))))
       })
+    }
     touchProject()
     const u = e.usage
     if (u) {

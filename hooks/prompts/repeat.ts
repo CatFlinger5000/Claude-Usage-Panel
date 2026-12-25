@@ -268,7 +268,7 @@ export async function follow(
 }
 
 /** An agent that Claude left at work wakes it once more, so Claude is not done yet. */
-async function hasAgents($: EngineInterface): Promise<boolean> {
+export async function hasAgents($: EngineInterface): Promise<boolean> {
   try {
     return (await $.agent.list()).some(
       one => one.teammateId === undefined && ['pending', 'running', 'waiting'].includes(one.status),

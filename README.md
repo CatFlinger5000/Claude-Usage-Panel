@@ -2,9 +2,9 @@
 
 # Info+ for Claude
 
-A Claude Code mod that puts two things a press away, in one quiet line above the message box: your **usage**, live, and the **prompts** you type again and again. A prompt can also [**repeat**](#repeat-a-prompt): it goes to Claude again each time Claude finishes, as many times as you set or until you stop it.
+A Claude Code mod that puts two things a press away, in one quiet line above the message box: your **usage**, live, and the **prompts** you type again and again. A prompt can also [**repeat**](#repeat-a-prompt): it goes to Claude again each time Claude finishes, as many times as you set or until you stop it. When a chat gets long, [**New chat**](#new-chat) carries on in a fresh one, so that each message uses less.
 
-![Info+ as a line above the message box, then with a prompt repeating, and with the Prompts page, a prompt's blanks and the Usage & code page open](assets/pane.png)
+![Info+ as a line above the message box with New chat in green, then with a prompt repeating, and with the Prompts page, a prompt's blanks and the Usage & Code page open](assets/pane.png)
 
 *Drawn from the mod's own layout with sample figures.*
 
@@ -12,11 +12,11 @@ A Claude Code mod that puts two things a press away, in one quiet line above the
 
 It used to be called Usage Panel and then Usage Dial, and it now includes Prompt Keeper. If you have one of those, [remove it first](#moving-from-an-older-version): the new name doesn't replace the old one.
 
-**In the desktop app** it is one line above the message box: context, session and week with their circles, and the cost. **Usage & code** and **Prompts** open in the same place, and **Close** folds them up again. Pick a prompt and it goes in the message box, and the line folds up by itself. If you'd rather have a page beside the conversation, **Side panel** puts it there, under a tab that the app labels as a plugin's.
+**In the desktop app** it is one line above the message box: context, session and week, with circles where there is room, and the cost. **Usage & Code** and **Prompts** open in the same place, and **Close** folds them up again. Pick a prompt and it goes in the message box, and the line folds up by itself. **New chat** is there too. If you'd rather have a page beside the conversation, **Side panel** puts it there, under a tab that the app labels as a plugin's.
 
 **In a terminal** it is a pane beside the conversation, with both pages at its top. A pane fits its room: one column when docked, or up to four side by side in the full window.
 
-## Usage and code
+## Usage and Code
 
 - **Context window**: how full it is, measured against the size you have Claude Code compact at (**Auto**, 400K, 1M and so on), and at how many tokens it will. Pick another size and it follows at once.
 - **Plan usage**: your current-session (5-hour) and weekly limits, when each resets, and where each is heading at the pace so far. It warns you when a limit would run out before it resets.
@@ -39,6 +39,23 @@ Lines of code are counted from the first session with the mod (or with Usage Dia
 Claude Code gives mods the session limit and the weekly limit for all models, but not a weekly limit for one model, such as Fable. If it starts to, the page shows that limit under its own name.
 
 Subagent tokens are counted in the totals but not as replies. `/clear` starts a new session; a resumed session carries on from its own counts.
+
+## New chat
+
+Claude gets the whole conversation again at every step it takes, so in a long chat even a short message uses a lot. **New chat** carries on in a fresh one:
+
+1. Claude sums the chat up: what you want, what is done, what you decided, which files matter and what comes next.
+2. The chat is cleared, as `/clear` does it. Your files stay as they are.
+3. The summary goes in as the first message. Claude says in a sentence or two where things stand, and waits for you.
+
+The button is quiet at first and turns **green after 25 of your messages**, which is when it starts to pay. Prompts that Info+ sends for you, with **Send** or **Repeat**, don't count. You can press it before that, or leave it. It is in the line above the message box and under **Context window** on the usage page, and `/handoff` does the same.
+
+- **Cancel** stops it while Claude writes the summary. So does sending a message, as the summary would leave that out.
+- The chat is only cleared once the whole summary is there. If Claude can't be reached, everything stays as it is.
+- It waits for its turn: while Claude or an agent is at work, or a prompt repeats, it says so and does nothing.
+- After you press Stop, Claude Code may let only you clear the chat. Then it asks you to send `/clear`, and the summary goes into the new chat.
+- The new chat knows only what the summary says. In a terminal, `/resume` brings the old one back.
+- Writing the summary is one request over the whole chat. It counts toward your usage, and costs least while the chat is fresh: after a long break, Claude has to read it all anew.
 
 ## Prompts
 
@@ -129,7 +146,7 @@ The file's name is the prompt's name. A project's prompts only ever go in the me
 
 - A prompt that starts with `/` or `!`, or mentions an `@file`, goes in the message box even when you ask to send it. Claude Code only runs those when you press Enter yourself.
 - Lines like `` !`git status` `` in an imported command file don't run from a saved prompt. The import tells you when it finds one.
-- If another plugin already has a command such as `/p-review`, that one keeps it. `/p review` still works.
+- If another plugin already has a command such as `/p-review`, that one keeps it. `/p review` still works. In the same way, a `/handoff` of your own stays yours, and the **New chat** button still works.
 - The 100 prompts you use most get a command of their own. Settings can limit that to pinned prompts, or turn it off.
 
 ## Install
@@ -196,7 +213,7 @@ Where a computer has this copy and the one from your account, this one runs.
 
 1. **Find it.** In the desktop app it is the line above the message box. In a terminal, run `/info`: it opens by itself only in the fullscreen layout, at least 144 columns wide, and where there is no room beside the conversation it shows a short version above the prompt.
 2. **Send a message.** The plan limits show after Claude's first reply.
-3. **Add your credit balance**, if you use usage credits: press **Usage & code → Add balance**, or run `/info 12.78` with your own figure.
+3. **Add your credit balance**, if you use usage credits: press **Usage & Code → Add balance**, or run `/info 12.78` with your own figure.
 4. **Try a prompt.** Press **Prompts**, add one of the starters, and press **Use**. It goes in the message box for you to change or send. **New prompt** saves your own.
 5. **Make it yours.** **Customize**, on the usage page, sets the size and shape of each widget.
 
@@ -204,7 +221,7 @@ Each computer keeps its own totals, balance and prompts. Each cloud chat starts 
 
 ## Update
 
-The copy on your account and the copy on each computer update separately. The newest version is at the top of the [changelog](CHANGELOG.md). Yours is at the end of **Usage & code → Show details**. If they differ, update the copy that chat uses. An older version keeps working until you do.
+The copy on your account and the copy on each computer update separately. The newest version is at the top of the [changelog](CHANGELOG.md). Yours is at the end of **Usage & Code → Show details**. If they differ, update the copy that chat uses. An older version keeps working until you do.
 
 | Copy | By hand, after a new version | By itself |
 | --- | --- | --- |
@@ -259,6 +276,7 @@ Run `/p-export` first if you want a backup of your prompts. On a computer, run `
 | `/info` | Opens the usage page; above the message box, it closes it too. Where nothing can be shown, it prints the main figures instead |
 | `/info 12.78` | Sets your usage-credit balance (copy it from Settings → Usage → Current balance). `/info credits 12.78` does the same |
 | `/info credits` | Shows the estimated balance left |
+| `/handoff` | Sums this chat up and carries on in a [new one](#new-chat) |
 | `/prompts [search]` | Opens the prompts page |
 | `/p [name] [text]` | Puts a prompt in the message box. With no name, lists them |
 | `/p-send <name> [text]` | Sends a prompt right away |
@@ -300,9 +318,9 @@ Everything stays in Claude Code's own plugin storage, on the machine it runs on:
 
 - **Usage**: totals, each session's cost and counts, how you set the widgets, and the balance you typed in. Of a file Claude edits, it keeps only the language and the number of lines, never your code.
 - **Prompts**: the ones you save, their earlier versions and the trash, as **plain text**, so don't save passwords or keys in them. The mod warns you when you save one that looks like it holds one. The last message you sent is held in memory for `/p-save`, and saved only if you use it. So is the message of a prompt that is repeating, until it stops.
-- **Your chat**: it reads Claude's last reply only to fill in `{{reply}}` in a prompt you use, and the text you have selected, or a code block you right-click, only for `{{selection}}` and its rows in the right-click menu. It reads the message box when you put a prompt in it, start a new prompt from it or use `{{draft}}`, and the messages you send to find `;;name`. Nothing of this is saved unless you save it as a prompt.
+- **Your chat**: it reads Claude's last reply only to fill in `{{reply}}` in a prompt you use, and the text you have selected, or a code block you right-click, only for `{{selection}}` and its rows in the right-click menu. It reads the message box when you put a prompt in it, start a new prompt from it or use `{{draft}}`, and the messages you send to find `;;name`. Nothing of this is saved unless you save it as a prompt. For **New chat**, Claude itself sums up the conversation it already has; the mod passes the summary on to the new chat and keeps no copy.
 - **Files**: it reads `.claude/prompts` in your project, and what you import. It has Git count the lines of the project's code, and gets back only each file's name and number of lines. It writes files only when you export, and never over one that is already there. It reads what Usage Dial, Usage Panel and Prompt Keeper saved once, to bring it over.
-- **Network**: it has no server and no analytics. The one request it makes is to Claude, on your own account, when you press **Improve with Claude**.
+- **Network**: it has no server and no analytics. It makes a request only to Claude, on your own account, and only when you press **Improve with Claude** or **New chat** (or run `/handoff`).
 
 Two sessions can save at the same moment without losing either change. If another session changed the prompt you are editing, you are told before you save over it.
 
