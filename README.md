@@ -225,7 +225,7 @@ The copy on your account and the copy on each computer update separately. The ne
 
 | Copy | By hand, after a new version | By itself |
 | --- | --- | --- |
-| On your Claude account (cloud chats) | On [claude.ai/customize/plugins](https://claude.ai/customize/plugins), choose **Check for updates** for the marketplace | Turn on **Sync automatically** for the marketplace, once |
+| On your Claude account (cloud chats) | On [claude.ai/customize/plugins](https://claude.ai/customize/plugins), choose **Check for updates** for the marketplace | Turn on **Sync automatically** for the marketplace, once. If a new chat still has the old version, choose **Check for updates** |
 | On a computer, with the desktop app | Send [the setup message](#on-your-computer) again in a **Local** chat | – |
 | On a computer, with a terminal | Run the two commands below | In a terminal session, run `/plugin`, open **Marketplaces → info-plus** and turn on auto-update, once |
 
@@ -310,7 +310,7 @@ Claude Code doesn't give mods the credit balance, so you enter it once and the p
 - **`/prompts` or `/p` opens something else.** Another plugin has that command, such as Prompt Keeper if it is still installed. Remove it and start a new session.
 - **The totals or prompts on two machines differ.** Each machine keeps its own. `/p-export` and `/p-import` carry prompts across.
 
-For anything else, [open an issue](https://github.com/Liminality-Visions/Info-Plus-for-Claude/issues) with your Info+ version, at the end of **Show details**.
+For anything else, [open an issue](https://github.com/Liminality-Visions/Info-Plus-for-Claude/issues) with your Info+ version, at the end of **Show details**. For a security problem, see [SECURITY.md](SECURITY.md).
 
 ## Your data
 
@@ -352,7 +352,7 @@ claude plugin validate . --profile directory
 claude plugin test .
 ```
 
-The version lives in `.claude-plugin/plugin.json`. Raise it with every release, or installed copies won't update, and say what changed in `CHANGELOG.md`.
+The version lives in `.claude-plugin/plugin.json`. Raise it with every release, or installed copies won't update, and say what changed in `CHANGELOG.md`. [CONTRIBUTING.md](CONTRIBUTING.md) has all the steps of a release, and how to send in a change.
 
 ## License
 
