@@ -1264,8 +1264,27 @@ test('the context is measured against the size the person has it compacted at', 
   await it.clock.advance(11_000)
   await $.session.measure({ context: { tokens: 360_000, window: 1_000_000, percent: 36 }, rateLimits: [], cost: { usd: 0 }, changed: ['context'] })
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop', props: { ...BAND.props, bodyColumns: 90 } })
-  expect((await ui.find({ type: 'Text', text: 'Context 90%' }))?.props.color).toBe('warning')
+  expect(await ui.find({ type: 'Text', text: 'Context 90%' })).toBeDefined()
   await ui.unmount()
+})
+
+test('in the line the circle warns and the words stay as they are, unless there is no circle', async ($, on) => {
+  const it = engine(on)
+  it.surfaces = ['desktop']
+  await $.session.start(START)
+  // The context is 87% full. A fifth into its window, the session limit is 40% used, so it runs out early.
+  const limits = [limit('five_hour', 40, new Date(NOW + 4 * HOUR).toISOString()), limit('seven_day', 2, new Date(NOW + 54 * HOUR).toISOString())]
+  it.context = { tokens: 174_000, window: 200_000, percent: 87 }
+  await $.session.measure({ ...measured(it, 1, limits), context: it.context })
+  const line = async (bodyColumns: number) => {
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop', props: { ...BAND.props, bodyColumns } })
+    const words = (await ui.findAll({ type: 'Text' })).filter(one => /^(Context|Session|Week)/.test(one.text)).map(one => one.props.color)
+    const circles = (await ui.findAll({ type: 'Svg' })).map(one => (String(one.props.source).includes('#d08a20') ? 'yellow' : 'blue'))
+    await ui.unmount()
+    return { words, circles }
+  }
+  expect(await line(160)).toEqual({ words: [undefined, undefined, undefined], circles: ['yellow', 'yellow', 'blue'] })
+  expect(await line(80)).toEqual({ words: ['warning', 'warning', undefined], circles: [] })
 })
 
 test('where Claude Code does not say when it compacts, the model\'s own window is used', async ($, on) => {

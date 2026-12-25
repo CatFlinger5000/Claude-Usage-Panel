@@ -196,11 +196,12 @@ function usd(n: number): string {
 // How full something is, as the ring an app draws. It has no animation, which would start
 // over whenever the app draws the pane again. A drawing cannot follow the
 // app's theme, so its colors are ones that read on a light and a dark background alike.
-function ringSvg(percent: number): string {
+// `isShort` has one that is not that full yet warn already.
+function ringSvg(percent: number, isShort = false): string {
   const r = 26
   const around = 2 * Math.PI * r
   const filled = (Math.max(0, Math.min(100, percent)) / 100) * around
-  const [from, to] = percent >= 90 ? ['#f08a80', '#d9534a'] : percent >= 75 ? ['#edb95e', '#d08a20'] : ['#86bdf7', '#4a8fe0']
+  const [from, to] = percent >= 90 ? ['#f08a80', '#d9534a'] : percent >= 75 || isShort ? ['#edb95e', '#d08a20'] : ['#86bdf7', '#4a8fe0']
   const arc =
     filled > 0
       ? `<circle cx="32" cy="32" r="${r}" fill="none" stroke="url(#g)" stroke-width="7" stroke-linecap="round" stroke-dasharray="${filled.toFixed(1)} ${around.toFixed(1)}" transform="rotate(-90 32 32)"/>`
@@ -903,8 +904,9 @@ async function drawUsage($: EngineInterface, e: Site, isOpen: boolean, repeat?: 
         )}
         {told(plan).map(({ id, percent, isShort, text }) => (
           <Box flexDirection="row" alignItems="center" columnGap={1} flexShrink={0} key={id}>
-            {Svg && plan.hasRings && <Svg source={ringSvg(percent ?? 0)} alt="" width={14} height={14} />}
-            {caption(text, isShort || (percent ?? 0) >= 90 ? 'warning' : undefined, 'truncate')}
+            {Svg && plan.hasRings && <Svg source={ringSvg(percent ?? 0, isShort)} alt="" width={14} height={14} />}
+            {/* The circle's color says enough. The words take one only where there is no circle. */}
+            {caption(text, !(Svg && plan.hasRings) && (isShort || (percent ?? 0) >= 90) ? 'warning' : undefined, 'truncate')}
           </Box>
         ))}
         <Box flexGrow={1} />
