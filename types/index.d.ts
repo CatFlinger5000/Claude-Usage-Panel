@@ -192,6 +192,9 @@ export type Repeat = {
   isHeld?: boolean
 }
 
+/** A summary of this chat that Claude is writing, for a new chat to carry on from. */
+export type Handoff = { id: number }
+
 /** An edit that something else took the place of before it was saved. */
 export type ParkedDraft = {
   id: number
@@ -268,6 +271,7 @@ declare module 'claude-code' {
       promptAnswers: Shaped<Record<string, string>>
       lastSent: string
       promptRepeat: Shaped<Repeat | null>
+      handoff: Handoff | null
     }
   }
 }

@@ -24,6 +24,7 @@ test('the saved prompts are there, each with a command', async ($, on) => {
   await begin($)
   expect(so.commands).toEqual([
     'info',
+    'handoff',
     'prompts',
     'p',
     'p-send',
@@ -190,7 +191,6 @@ test('a name another plugin holds is left to it', async ($, on) => {
 
 test('after /clear everything is still there', async ($, on) => {
   const so = stage(on, { prompts: OLD })
-  on('classic.SessionStart', () => ({}))
   await begin($)
   await $.classic.SessionStart({ source: 'clear' })
   await run($, 'p', 'clean-up')

@@ -197,7 +197,7 @@ async function partsOf(
  */
 const needsBox = (text: string): boolean => /^\s*[/!]|(^|\s)@\S/.test(text)
 
-async function putInBox(
+export async function putInBox(
   $: EngineInterface,
   name: string,
   text: string,

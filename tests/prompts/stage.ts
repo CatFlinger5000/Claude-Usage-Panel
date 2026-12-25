@@ -2,7 +2,7 @@
 // a disk, a clipboard and a store, all in memory, and a note of what was done.
 import { mock } from 'claude-code/testing'
 import type { MockClock } from 'claude-code/testing'
-import type { AgentInfo, On, SessionRateLimit } from 'claude-code'
+import type { AgentInfo, ModelForkResult, On, SessionRateLimit } from 'claude-code'
 
 export const NOW = new Date(2026, 0, 2, 3, 4).getTime()
 export const HOME = '/home/me'
@@ -36,6 +36,18 @@ export type Stage = {
   agents: AgentInfo[]
   /** How many tokens Claude's next answer takes. */
   answerTokens: number
+  /** The conversation's own id, which a /clear gives anew. */
+  id: string
+  /** Tokens in the context, once Claude has answered. */
+  tokens: number | undefined
+  /** What Claude says when it is asked to sum the chat up, and what that waits for. */
+  summary: ModelForkResult | string
+  summing: Promise<void> | undefined
+  /** What Claude was asked over the conversation itself. */
+  forked: string[]
+  /** How often the chat was cleared, and whether a mod may do that. */
+  cleared: number
+  canClear: boolean
   /** What this session can't do. */
   without: Set<'box' | 'clipboard' | 'pane'>
   taken: Set<string>
@@ -71,6 +83,13 @@ export const stage = (on: On, kept: Kept = {}): Stage => {
     limits: [],
     agents: [],
     answerTokens: 1,
+    id: 'session-a',
+    tokens: undefined,
+    summary: '<handoff>\nThe login page is half done.\n</handoff>',
+    summing: undefined,
+    forked: [],
+    cleared: 0,
+    canClear: true,
     without: new Set(),
     taken: new Set(),
     selection: undefined,
@@ -118,14 +137,34 @@ export const stage = (on: On, kept: Kept = {}): Stage => {
 
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   // What the usage page asks for at the start.
-  on('session.id', () => ({ value: 'session-a' }))
+  on('session.id', () => ({ value: so.id }))
   on('session.usage', () => ({
-    value: { startedAt: NOW, context: { window: 200_000 }, rateLimits: so.limits, cost: { usd: 0 } },
+    value: { startedAt: NOW, context: { tokens: so.tokens, window: 200_000, percent: so.tokens && so.tokens / 2000 }, rateLimits: so.limits, cost: { usd: 0 } },
   }))
   on('session.surfaces', () => ({ value: so.surfaces }))
   on('ui.panes', () => ({ value: [] }))
   // A command no plugin answered, as Claude Code's own run of it would.
-  on('command.run', (_, e) => ({ text: `ran ${e.command}` }))
+  on('command.run', (_, e) => {
+    if (e.command === 'clear') {
+      if (!so.canClear) {
+        throw new Error('not past a Stop')
+      }
+      so.cleared++
+      so.id = `session-${so.cleared + 1}`
+    }
+
+    return { text: `ran ${e.command}` }
+  })
+  on('classic.SessionStart', () => ({}))
+  on('model.fork', async (_, e) => {
+    so.forked.push(e.prompt)
+    await so.summing
+    const usage = { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+
+    return {
+      value: typeof so.summary === 'string' ? { isAnswered: true as const, text: so.summary, usage } : so.summary,
+    }
+  })
   on('session.cwd', () => ({ value: ROOT }))
   on('session.root', () => ({ value: ROOT }))
   on('session.messages', () => ({

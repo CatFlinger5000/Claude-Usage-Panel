@@ -1,6 +1,6 @@
 {
   "name": "info-plus",
-  "description": "Your Claude usage and your saved prompts, in one line above the message box: limits, cost, tokens and lines of code, and the prompts you type again and again",
+  "description": "Your Claude usage and your saved prompts, in one line above the message box: limits, cost, tokens and lines of code, the prompts you type again and again, and a new chat when this one gets long",
   "owner": {
     "name": "Liminality Visions"
   },
