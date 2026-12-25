@@ -9,6 +9,7 @@ New:
 Changes:
 
 - The **Usage & code** page is now called **Usage & Code**.
+- In the line above the message box, only the circle changes color as something fills up or runs short; the words stay as they are. Where there is no room for circles, the words still do.
 - In a narrow window the line leaves out its circles first, and keeps the cost and the time until a limit resets for longer.
 
 ## 0.7.2
