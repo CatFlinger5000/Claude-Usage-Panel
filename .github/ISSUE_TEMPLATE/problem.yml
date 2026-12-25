@@ -30,5 +30,5 @@ body:
     id: version
     attributes:
       label: Info+ version
-      description: It is at the end of Usage → Show details. Leave it empty if Info+ doesn't show.
-      placeholder: 0.6.1.2
+      description: It is at the end of Usage & Code → Show details. Leave it empty if Info+ doesn't show.
+      placeholder: 0.8.0

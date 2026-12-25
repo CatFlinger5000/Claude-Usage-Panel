@@ -12,7 +12,7 @@ A Claude Code mod that puts two things a press away, in one quiet line above the
 
 It used to be called Usage Panel and then Usage Dial, and it now includes Prompt Keeper. If you have one of those, [remove it first](#moving-from-an-older-version): the new name doesn't replace the old one.
 
-**In the desktop app** it is one line above the message box: context, session and week, with circles where there is room, and the cost. **Usage & Code** and **Prompts** open in the same place, and **Close** folds them up again. Pick a prompt and it goes in the message box, and the line folds up by itself. **New chat** is there too. If you'd rather have a page beside the conversation, **Side panel** puts it there, under a tab that the app labels as a plugin's.
+**In the desktop app** it is one line above the message box: context, session and week, with circles where there is room, and the cost. A circle turns yellow at 75%, or sooner when a limit is on pace to run out before it resets, and red at 90%. **Usage & Code** and **Prompts** open in the same place, and **Close** folds them up again. Pick a prompt and it goes in the message box, and the line folds up by itself. **New chat** is there too. If you'd rather have a page beside the conversation, **Side panel** puts it there, under a tab that the app labels as a plugin's.
 
 **In a terminal** it is a pane beside the conversation, with both pages at its top. A pane fits its room: one column when docked, or up to four side by side in the full window.
 
@@ -333,6 +333,7 @@ The first time the mod runs, the all-time totals start from `baseline.json`, whi
 | Where | What |
 | --- | --- |
 | `hooks/register.tsx` | Every place the mod hooks in, the counting, and the usage page |
+| `hooks/handoff.ts` | New chat: the summary, clearing the chat, and passing the summary on |
 | `hooks/project.ts` | Counts the lines of code of the whole project |
 | `hooks/languages.ts` | Which files are code, and in which language |
 | `hooks/place.tsx` | Where the mod shows, which page is open there, and the header both pages share |
